@@ -1,0 +1,3824 @@
+{
+  "llama_bin": "/home/linuxbrew/.linuxbrew/bin/llama",
+  "total_params": 255,
+  "categories": [
+    "context",
+    "cpu_threads",
+    "defaults_presets",
+    "gpu_accel",
+    "logging",
+    "misc",
+    "model_loading",
+    "network",
+    "reasoning",
+    "sampling",
+    "server",
+    "speculative",
+    "ui"
+  ],
+  "parameters": [
+    {
+      "primary_name": "help",
+      "short_flags": [
+        "-h"
+      ],
+      "long_flags": [
+        "--help",
+        "--usage"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "print usage and exit",
+      "default": null,
+      "env_var": null,
+      "category": "misc"
+    },
+    {
+      "primary_name": "version",
+      "short_flags": [],
+      "long_flags": [
+        "--version"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "show version and build info",
+      "default": null,
+      "env_var": null,
+      "category": "ui"
+    },
+    {
+      "primary_name": "cache-list",
+      "short_flags": [
+        "-cl"
+      ],
+      "long_flags": [
+        "--cache-list"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "show list of models in cache",
+      "default": null,
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "completion-bash",
+      "short_flags": [],
+      "long_flags": [
+        "--completion-bash"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "print source-able bash completion script for llama.cpp",
+      "default": null,
+      "env_var": null,
+      "category": "network"
+    },
+    {
+      "primary_name": "threads",
+      "short_flags": [
+        "-t"
+      ],
+      "long_flags": [
+        "--threads"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "number of CPU threads to use during generation (default: -1)  (env: LLAMA_ARG_THREADS)",
+      "default": "-1",
+      "env_var": "LLAMA_ARG_THREADS",
+      "category": "cpu_threads"
+    },
+    {
+      "primary_name": "threads-batch",
+      "short_flags": [
+        "-tb"
+      ],
+      "long_flags": [
+        "--threads-batch"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "number of threads to use during batch and prompt processing (default:  same as --threads)",
+      "default": "same as --threads",
+      "env_var": null,
+      "category": "cpu_threads"
+    },
+    {
+      "primary_name": "cpu-mask",
+      "short_flags": [
+        "-C"
+      ],
+      "long_flags": [
+        "--cpu-mask"
+      ],
+      "arg_type": "M",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "CPU affinity mask: arbitrarily long hex. Complements cpu-range  (default: \"\")",
+      "default": "\"\"",
+      "env_var": null,
+      "category": "cpu_threads"
+    },
+    {
+      "primary_name": "cpu-range",
+      "short_flags": [
+        "-Cr"
+      ],
+      "long_flags": [
+        "--cpu-range"
+      ],
+      "arg_type": "lo-hi",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "range of CPUs for affinity. Complements --cpu-mask",
+      "default": null,
+      "env_var": null,
+      "category": "cpu_threads"
+    },
+    {
+      "primary_name": "cpu-strict",
+      "short_flags": [],
+      "long_flags": [
+        "--cpu-strict"
+      ],
+      "arg_type": "<0|1>",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "use strict CPU placement (default: 0)",
+      "default": "0",
+      "env_var": null,
+      "category": "cpu_threads"
+    },
+    {
+      "primary_name": "prio",
+      "short_flags": [],
+      "long_flags": [
+        "--prio"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "set process/thread priority : low(-1), normal(0), medium(1), high(2),  realtime(3) (default: 0)",
+      "default": "0",
+      "env_var": null,
+      "category": "cpu_threads"
+    },
+    {
+      "primary_name": "poll",
+      "short_flags": [],
+      "long_flags": [
+        "--poll"
+      ],
+      "arg_type": "<0...100>",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "use polling level to wait for work (0 - no polling, default: 50)",
+      "default": null,
+      "env_var": null,
+      "category": "cpu_threads"
+    },
+    {
+      "primary_name": "cpu-mask-batch",
+      "short_flags": [
+        "-Cb"
+      ],
+      "long_flags": [
+        "--cpu-mask-batch"
+      ],
+      "arg_type": "M",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "CPU affinity mask: arbitrarily long hex. Complements cpu-range-batch  (default: same as --cpu-mask)",
+      "default": "same as --cpu-mask",
+      "env_var": null,
+      "category": "cpu_threads"
+    },
+    {
+      "primary_name": "cpu-range-batch",
+      "short_flags": [
+        "-Crb"
+      ],
+      "long_flags": [
+        "--cpu-range-batch"
+      ],
+      "arg_type": "lo-hi",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "ranges of CPUs for affinity. Complements --cpu-mask-batch",
+      "default": null,
+      "env_var": null,
+      "category": "cpu_threads"
+    },
+    {
+      "primary_name": "cpu-strict-batch",
+      "short_flags": [],
+      "long_flags": [
+        "--cpu-strict-batch"
+      ],
+      "arg_type": "<0|1>",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "use strict CPU placement (default: same as --cpu-strict)",
+      "default": "same as --cpu-strict",
+      "env_var": null,
+      "category": "cpu_threads"
+    },
+    {
+      "primary_name": "prio-batch",
+      "short_flags": [],
+      "long_flags": [
+        "--prio-batch"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "set process/thread priority : 0-normal, 1-medium, 2-high, 3-realtime  (default: 0)",
+      "default": "0",
+      "env_var": null,
+      "category": "cpu_threads"
+    },
+    {
+      "primary_name": "poll-batch",
+      "short_flags": [],
+      "long_flags": [
+        "--poll-batch"
+      ],
+      "arg_type": "<0|1>",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "use polling to wait for work (default: same as --poll)",
+      "default": "same as --poll",
+      "env_var": null,
+      "category": "cpu_threads"
+    },
+    {
+      "primary_name": "ctx-size",
+      "short_flags": [
+        "-c"
+      ],
+      "long_flags": [
+        "--ctx-size"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "size of the prompt context (default: 0, 0 = loaded from model)  (env: LLAMA_ARG_CTX_SIZE)",
+      "default": "0, 0 = loaded from model",
+      "env_var": "LLAMA_ARG_CTX_SIZE",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "predict",
+      "short_flags": [
+        "-n"
+      ],
+      "long_flags": [
+        "--predict",
+        "--n-predict"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "number of tokens to predict (default: -1, -1 = infinity)  (env: LLAMA_ARG_N_PREDICT)",
+      "default": "-1, -1 = infinity",
+      "env_var": "LLAMA_ARG_N_PREDICT",
+      "category": "misc"
+    },
+    {
+      "primary_name": "batch-size",
+      "short_flags": [
+        "-b"
+      ],
+      "long_flags": [
+        "--batch-size"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "logical maximum batch size (default: 2048)  (env: LLAMA_ARG_BATCH)",
+      "default": "2048",
+      "env_var": "LLAMA_ARG_BATCH",
+      "category": "misc"
+    },
+    {
+      "primary_name": "ubatch-size",
+      "short_flags": [
+        "-ub"
+      ],
+      "long_flags": [
+        "--ubatch-size"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "physical maximum batch size (default: 512)  (env: LLAMA_ARG_UBATCH)",
+      "default": "512",
+      "env_var": "LLAMA_ARG_UBATCH",
+      "category": "misc"
+    },
+    {
+      "primary_name": "keep",
+      "short_flags": [],
+      "long_flags": [
+        "--keep"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "number of tokens to keep from the initial prompt (default: 0, -1 =  all)",
+      "default": "0, -1 =  all",
+      "env_var": null,
+      "category": "context"
+    },
+    {
+      "primary_name": "swa-full",
+      "short_flags": [],
+      "long_flags": [
+        "--swa-full"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "use full-size SWA cache (default: false)  [(more  info)](https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)  (env: LLAMA_ARG_SWA_FULL)",
+      "default": "false",
+      "env_var": "LLAMA_ARG_SWA_FULL",
+      "category": "context"
+    },
+    {
+      "primary_name": "flash-attn",
+      "short_flags": [
+        "-fa"
+      ],
+      "long_flags": [
+        "--flash-attn"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "set Flash Attention use ('on', 'off', or 'auto', default: 'auto')  (env: LLAMA_ARG_FLASH_ATTN)",
+      "default": null,
+      "env_var": "LLAMA_ARG_FLASH_ATTN",
+      "category": "misc"
+    },
+    {
+      "primary_name": "perf",
+      "short_flags": [],
+      "long_flags": [
+        "--perf",
+        "--no-perf"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to enable internal libllama performance timings (default:  false)  (env: LLAMA_ARG_PERF)",
+      "default": "false",
+      "env_var": "LLAMA_ARG_PERF",
+      "category": "misc"
+    },
+    {
+      "primary_name": "escape",
+      "short_flags": [
+        "-e"
+      ],
+      "long_flags": [
+        "--escape",
+        "--no-escape"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to process escapes sequences (\\n, \\r, \\t, \\', \\\", \\\\)  (default: true)",
+      "default": "true",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "rope-scaling",
+      "short_flags": [],
+      "long_flags": [
+        "--rope-scaling"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "RoPE frequency scaling method, defaults to linear unless specified by  the model  (env: LLAMA_ARG_ROPE_SCALING_TYPE)",
+      "default": null,
+      "env_var": "LLAMA_ARG_ROPE_SCALING_TYPE",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "rope-scale",
+      "short_flags": [],
+      "long_flags": [
+        "--rope-scale"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "RoPE context scaling factor, expands context by a factor of N  (env: LLAMA_ARG_ROPE_SCALE)",
+      "default": null,
+      "env_var": "LLAMA_ARG_ROPE_SCALE",
+      "category": "context"
+    },
+    {
+      "primary_name": "rope-freq-base",
+      "short_flags": [],
+      "long_flags": [
+        "--rope-freq-base"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "RoPE base frequency, used by NTK-aware scaling (default: loaded from  model)  (env: LLAMA_ARG_ROPE_FREQ_BASE)",
+      "default": "loaded from  model",
+      "env_var": "LLAMA_ARG_ROPE_FREQ_BASE",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "rope-freq-scale",
+      "short_flags": [],
+      "long_flags": [
+        "--rope-freq-scale"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "RoPE frequency scaling factor, expands context by a factor of 1/N  (env: LLAMA_ARG_ROPE_FREQ_SCALE)",
+      "default": null,
+      "env_var": "LLAMA_ARG_ROPE_FREQ_SCALE",
+      "category": "context"
+    },
+    {
+      "primary_name": "yarn-orig-ctx",
+      "short_flags": [],
+      "long_flags": [
+        "--yarn-orig-ctx"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "YaRN: original context size of model (default: 0 = model training  context size)  (env: LLAMA_ARG_YARN_ORIG_CTX)",
+      "default": "0 = model training  context size",
+      "env_var": "LLAMA_ARG_YARN_ORIG_CTX",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "yarn-ext-factor",
+      "short_flags": [],
+      "long_flags": [
+        "--yarn-ext-factor"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "YaRN: extrapolation mix factor (default: -1.00, 0.0 = full  interpolation)  (env: LLAMA_ARG_YARN_EXT_FACTOR)",
+      "default": "-1.00, 0.0 = full  interpolation",
+      "env_var": "LLAMA_ARG_YARN_EXT_FACTOR",
+      "category": "context"
+    },
+    {
+      "primary_name": "yarn-attn-factor",
+      "short_flags": [],
+      "long_flags": [
+        "--yarn-attn-factor"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "YaRN: scale sqrt(t) or attention magnitude (default: -1.00)  (env: LLAMA_ARG_YARN_ATTN_FACTOR)",
+      "default": "-1.00",
+      "env_var": "LLAMA_ARG_YARN_ATTN_FACTOR",
+      "category": "context"
+    },
+    {
+      "primary_name": "yarn-beta-slow",
+      "short_flags": [],
+      "long_flags": [
+        "--yarn-beta-slow"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "YaRN: high correction dim or alpha (default: -1.00)  (env: LLAMA_ARG_YARN_BETA_SLOW)",
+      "default": "-1.00",
+      "env_var": "LLAMA_ARG_YARN_BETA_SLOW",
+      "category": "context"
+    },
+    {
+      "primary_name": "yarn-beta-fast",
+      "short_flags": [],
+      "long_flags": [
+        "--yarn-beta-fast"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "YaRN: low correction dim or beta (default: -1.00)  (env: LLAMA_ARG_YARN_BETA_FAST)",
+      "default": "-1.00",
+      "env_var": "LLAMA_ARG_YARN_BETA_FAST",
+      "category": "context"
+    },
+    {
+      "primary_name": "kv-offload",
+      "short_flags": [
+        "-kvo",
+        "-nkvo"
+      ],
+      "long_flags": [
+        "--kv-offload",
+        "--no-kv-offload"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to enable KV cache offloading (default: enabled)  (env: LLAMA_ARG_KV_OFFLOAD)",
+      "default": "enabled",
+      "env_var": "LLAMA_ARG_KV_OFFLOAD",
+      "category": "misc"
+    },
+    {
+      "primary_name": "repack",
+      "short_flags": [
+        "-nr"
+      ],
+      "long_flags": [
+        "--repack",
+        "--no-repack"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to enable weight repacking (default: enabled)  (env: LLAMA_ARG_REPACK)",
+      "default": "enabled",
+      "env_var": "LLAMA_ARG_REPACK",
+      "category": "context"
+    },
+    {
+      "primary_name": "no-host",
+      "short_flags": [],
+      "long_flags": [
+        "--no-host"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "bypass host buffer allowing extra buffers to be used  (env: LLAMA_ARG_NO_HOST)",
+      "default": null,
+      "env_var": "LLAMA_ARG_NO_HOST",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "cache-type-k",
+      "short_flags": [
+        "-ctk"
+      ],
+      "long_flags": [
+        "--cache-type-k"
+      ],
+      "arg_type": "TYPE",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "KV cache data type for K  allowed values: f32, f16, bf16, q8_0, q4_0, q4_1, iq4_nl, q5_0, q5_1  (default: f16)  (env: LLAMA_ARG_CACHE_TYPE_K)",
+      "default": "f16",
+      "env_var": "LLAMA_ARG_CACHE_TYPE_K",
+      "category": "context"
+    },
+    {
+      "primary_name": "cache-type-v",
+      "short_flags": [
+        "-ctv"
+      ],
+      "long_flags": [
+        "--cache-type-v"
+      ],
+      "arg_type": "TYPE",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "KV cache data type for V  allowed values: f32, f16, bf16, q8_0, q4_0, q4_1, iq4_nl, q5_0, q5_1  (default: f16)  (env: LLAMA_ARG_CACHE_TYPE_V)",
+      "default": "f16",
+      "env_var": "LLAMA_ARG_CACHE_TYPE_V",
+      "category": "context"
+    },
+    {
+      "primary_name": "defrag-thold",
+      "short_flags": [
+        "-dt"
+      ],
+      "long_flags": [
+        "--defrag-thold"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "KV cache defragmentation threshold (DEPRECATED)  (env: LLAMA_ARG_DEFRAG_THOLD)",
+      "default": null,
+      "env_var": "LLAMA_ARG_DEFRAG_THOLD",
+      "category": "context"
+    },
+    {
+      "primary_name": "mlock",
+      "short_flags": [],
+      "long_flags": [
+        "--mlock"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "force system to keep model in RAM rather than swapping or compressing  (env: LLAMA_ARG_MLOCK)",
+      "default": null,
+      "env_var": "LLAMA_ARG_MLOCK",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "mmap",
+      "short_flags": [],
+      "long_flags": [
+        "--mmap",
+        "--no-mmap"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to memory-map model. (if mmap disabled, slower load but may  reduce pageouts if not using mlock) (default: enabled)  (env: LLAMA_ARG_MMAP)",
+      "default": "enabled",
+      "env_var": "LLAMA_ARG_MMAP",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "direct-io",
+      "short_flags": [
+        "-dio",
+        "-ndio"
+      ],
+      "long_flags": [
+        "--direct-io",
+        "--no-direct-io"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "use DirectIO if available. (default: disabled)  (env: LLAMA_ARG_DIO)",
+      "default": "disabled",
+      "env_var": "LLAMA_ARG_DIO",
+      "category": "misc"
+    },
+    {
+      "primary_name": "numa",
+      "short_flags": [],
+      "long_flags": [
+        "--numa"
+      ],
+      "arg_type": "TYPE",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "attempt optimizations that help on some NUMA systems  - distribute: spread execution evenly over all nodes  - isolate: only spawn threads on CPUs on the node that execution  started on  - numactl: use the CPU map provided by numactl  if run without this previously, it is recommended to drop the system  page cache before using this  see https://github.com/ggml-org/llama.cpp/issues/1437  (env: LLAMA_ARG_NUMA)",
+      "default": null,
+      "env_var": "LLAMA_ARG_NUMA",
+      "category": "sampling"
+    },
+    {
+      "primary_name": "device",
+      "short_flags": [
+        "-dev"
+      ],
+      "long_flags": [
+        "--device"
+      ],
+      "arg_type": "<dev1,dev2,..>",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "comma-separated list of devices to use for offloading (none = don't  offload)  use --list-devices to see a list of available devices  (env: LLAMA_ARG_DEVICE)",
+      "default": null,
+      "env_var": "LLAMA_ARG_DEVICE",
+      "category": "gpu_accel"
+    },
+    {
+      "primary_name": "list-devices",
+      "short_flags": [],
+      "long_flags": [
+        "--list-devices"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "print list of available devices and exit",
+      "default": null,
+      "env_var": null,
+      "category": "gpu_accel"
+    },
+    {
+      "primary_name": "override-tensor",
+      "short_flags": [
+        "-ot"
+      ],
+      "long_flags": [
+        "--override-tensor"
+      ],
+      "arg_type": "<tensor name pattern>=<buffer type>,...",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "override tensor buffer type  (env: LLAMA_ARG_OVERRIDE_TENSOR)",
+      "default": null,
+      "env_var": "LLAMA_ARG_OVERRIDE_TENSOR",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "cpu-moe",
+      "short_flags": [
+        "-cmoe"
+      ],
+      "long_flags": [
+        "--cpu-moe"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "keep all Mixture of Experts (MoE) weights in the CPU  (env: LLAMA_ARG_CPU_MOE)",
+      "default": null,
+      "env_var": "LLAMA_ARG_CPU_MOE",
+      "category": "context"
+    },
+    {
+      "primary_name": "n-cpu-moe",
+      "short_flags": [
+        "-ncmoe"
+      ],
+      "long_flags": [
+        "--n-cpu-moe"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "keep the Mixture of Experts (MoE) weights of the first N layers in the  CPU  (env: LLAMA_ARG_N_CPU_MOE)",
+      "default": null,
+      "env_var": "LLAMA_ARG_N_CPU_MOE",
+      "category": "context"
+    },
+    {
+      "primary_name": "gpu-layers",
+      "short_flags": [
+        "-ngl"
+      ],
+      "long_flags": [
+        "--gpu-layers",
+        "--n-gpu-layers"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "max. number of layers to store in VRAM, either an exact number,  'auto', or 'all' (default: auto)  (env: LLAMA_ARG_N_GPU_LAYERS)",
+      "default": "auto",
+      "env_var": "LLAMA_ARG_N_GPU_LAYERS",
+      "category": "gpu_accel"
+    },
+    {
+      "primary_name": "split-mode",
+      "short_flags": [
+        "-sm"
+      ],
+      "long_flags": [
+        "--split-mode"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "how to split the model across multiple GPUs, one of:  - none: use one GPU only  - layer (default): split layers and KV across GPUs (pipelined)  - row: split weight across GPUs by rows (parallelized)  - tensor: split weights and KV across GPUs (parallelized,  EXPERIMENTAL)  (env: LLAMA_ARG_SPLIT_MODE)",
+      "default": null,
+      "env_var": "LLAMA_ARG_SPLIT_MODE",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "tensor-split",
+      "short_flags": [
+        "-ts"
+      ],
+      "long_flags": [
+        "--tensor-split"
+      ],
+      "arg_type": "N0,N1,N2,...",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "fraction of the model to offload to each GPU, comma-separated list of  proportions, e.g. 3,1  (env: LLAMA_ARG_TENSOR_SPLIT)",
+      "default": null,
+      "env_var": "LLAMA_ARG_TENSOR_SPLIT",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "main-gpu",
+      "short_flags": [
+        "-mg"
+      ],
+      "long_flags": [
+        "--main-gpu"
+      ],
+      "arg_type": "INDEX",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "the GPU to use for the model (with split-mode = none), or for  intermediate results and KV (with split-mode = row) (default: 0)  (env: LLAMA_ARG_MAIN_GPU)",
+      "default": "0",
+      "env_var": "LLAMA_ARG_MAIN_GPU",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "fit",
+      "short_flags": [
+        "-fit"
+      ],
+      "long_flags": [
+        "--fit"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to adjust unset arguments to fit in device memory ('on' or  'off', default: 'on')  (env: LLAMA_ARG_FIT)",
+      "default": null,
+      "env_var": "LLAMA_ARG_FIT",
+      "category": "gpu_accel"
+    },
+    {
+      "primary_name": "fit-target",
+      "short_flags": [
+        "-fitt"
+      ],
+      "long_flags": [
+        "--fit-target"
+      ],
+      "arg_type": "MiB0,MiB1,MiB2,...",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "target margin per device for --fit, comma-separated list of values,  single value is broadcast across all devices, default: 1024  (env: LLAMA_ARG_FIT_TARGET)",
+      "default": null,
+      "env_var": "LLAMA_ARG_FIT_TARGET",
+      "category": "gpu_accel"
+    },
+    {
+      "primary_name": "fit-ctx",
+      "short_flags": [
+        "-fitc"
+      ],
+      "long_flags": [
+        "--fit-ctx"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "minimum ctx size that can be set by --fit option, default: 4096  (env: LLAMA_ARG_FIT_CTX)",
+      "default": null,
+      "env_var": "LLAMA_ARG_FIT_CTX",
+      "category": "gpu_accel"
+    },
+    {
+      "primary_name": "check-tensors",
+      "short_flags": [],
+      "long_flags": [
+        "--check-tensors"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "check model tensor data for invalid values (default: false)",
+      "default": "false",
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "override-kv",
+      "short_flags": [],
+      "long_flags": [
+        "--override-kv"
+      ],
+      "arg_type": "KEY=TYPE:VALUE,...",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "advanced option to override model metadata by key. to specify multiple  overrides, either use comma-separated values.  types: int, float, bool, str. example: --override-kv  tokenizer.ggml.add_bos_token=bool:false,tokenizer.ggml.add_eos_token=bool:false",
+      "default": null,
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "op-offload",
+      "short_flags": [],
+      "long_flags": [
+        "--op-offload",
+        "--no-op-offload"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to offload host tensor operations to device (default: true)",
+      "default": "true",
+      "env_var": null,
+      "category": "server"
+    },
+    {
+      "primary_name": "lora",
+      "short_flags": [],
+      "long_flags": [
+        "--lora"
+      ],
+      "arg_type": "FNAME",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "path to LoRA adapter (use comma-separated values to load multiple  adapters)",
+      "default": null,
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "lora-scaled",
+      "short_flags": [],
+      "long_flags": [
+        "--lora-scaled"
+      ],
+      "arg_type": "FNAME:SCALE,...",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "path to LoRA adapter with user defined scaling (format:  FNAME:SCALE,...)  note: use comma-separated values",
+      "default": null,
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "control-vector",
+      "short_flags": [],
+      "long_flags": [
+        "--control-vector"
+      ],
+      "arg_type": "FNAME",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "add a control vector  note: use comma-separated values to add multiple control vectors",
+      "default": null,
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "control-vector-scaled",
+      "short_flags": [],
+      "long_flags": [
+        "--control-vector-scaled"
+      ],
+      "arg_type": "FNAME:SCALE,...",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "add a control vector with user defined scaling SCALE  note: use comma-separated values (format: FNAME:SCALE,...)",
+      "default": null,
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "control-vector-layer-range",
+      "short_flags": [],
+      "long_flags": [
+        "--control-vector-layer-range"
+      ],
+      "arg_type": "START END",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "layer range to apply the control vector(s) to, start and end inclusive",
+      "default": null,
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "model",
+      "short_flags": [
+        "-m"
+      ],
+      "long_flags": [
+        "--model"
+      ],
+      "arg_type": "FNAME",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "model path to load  (env: LLAMA_ARG_MODEL)",
+      "default": null,
+      "env_var": "LLAMA_ARG_MODEL",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "model-url",
+      "short_flags": [
+        "-mu"
+      ],
+      "long_flags": [
+        "--model-url"
+      ],
+      "arg_type": "MODEL_URL",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "model download url (default: unused)  (env: LLAMA_ARG_MODEL_URL)",
+      "default": "unused",
+      "env_var": "LLAMA_ARG_MODEL_URL",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "docker-repo",
+      "short_flags": [
+        "-dr"
+      ],
+      "long_flags": [
+        "--docker-repo"
+      ],
+      "arg_type": "[<repo>/]<model>[:quant]",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Docker Hub model repository. repo is optional, default to ai/. quant  is optional, default to :latest.  example: gemma3  (default: unused)  (env: LLAMA_ARG_DOCKER_REPO)",
+      "default": "unused",
+      "env_var": "LLAMA_ARG_DOCKER_REPO",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "hf-repo",
+      "short_flags": [
+        "-hf",
+        "-hfr"
+      ],
+      "long_flags": [
+        "--hf-repo"
+      ],
+      "arg_type": "<user>/<model>[:quant]",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Hugging Face model repository; quant is optional, case-insensitive,  default to Q4_K_M, or falls back to the first file in the repo if  Q4_K_M doesn't exist.  mmproj is also downloaded automatically if available. to disable, add",
+      "default": null,
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "no-mmproj",
+      "short_flags": [],
+      "long_flags": [
+        "--no-mmproj"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "example: ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M  (default: unused)  (env: LLAMA_ARG_HF_REPO)",
+      "default": "unused",
+      "env_var": "LLAMA_ARG_HF_REPO",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "hf-file",
+      "short_flags": [
+        "-hff"
+      ],
+      "long_flags": [
+        "--hf-file"
+      ],
+      "arg_type": "FILE",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Hugging Face model file. If specified, it will override the quant in",
+      "default": null,
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "hf-repo",
+      "short_flags": [],
+      "long_flags": [
+        "--hf-repo"
+      ],
+      "arg_type": "(default: unused)",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "(env: LLAMA_ARG_HF_FILE)",
+      "default": null,
+      "env_var": "LLAMA_ARG_HF_FILE",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "hf-repo-v",
+      "short_flags": [
+        "-hfv",
+        "-hfrv"
+      ],
+      "long_flags": [
+        "--hf-repo-v"
+      ],
+      "arg_type": "<user>/<model>[:quant]",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Hugging Face model repository for the vocoder model (default: unused)  (env: LLAMA_ARG_HF_REPO_V)",
+      "default": "unused",
+      "env_var": "LLAMA_ARG_HF_REPO_V",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "hf-file-v",
+      "short_flags": [
+        "-hffv"
+      ],
+      "long_flags": [
+        "--hf-file-v"
+      ],
+      "arg_type": "FILE",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Hugging Face model file for the vocoder model (default: unused)  (env: LLAMA_ARG_HF_FILE_V)",
+      "default": "unused",
+      "env_var": "LLAMA_ARG_HF_FILE_V",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "hf-token",
+      "short_flags": [
+        "-hft"
+      ],
+      "long_flags": [
+        "--hf-token"
+      ],
+      "arg_type": "TOKEN",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Hugging Face access token (default: value from HF_TOKEN environment  variable)  (env: HF_TOKEN)",
+      "default": "value from HF_TOKEN environment  variable",
+      "env_var": "HF_TOKEN",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "log-disable",
+      "short_flags": [],
+      "long_flags": [
+        "--log-disable"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "Log disable",
+      "default": null,
+      "env_var": null,
+      "category": "logging"
+    },
+    {
+      "primary_name": "log-file",
+      "short_flags": [],
+      "long_flags": [
+        "--log-file"
+      ],
+      "arg_type": "FNAME",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Log to file  (env: LLAMA_ARG_LOG_FILE)",
+      "default": null,
+      "env_var": "LLAMA_ARG_LOG_FILE",
+      "category": "logging"
+    },
+    {
+      "primary_name": "log-colors",
+      "short_flags": [],
+      "long_flags": [
+        "--log-colors"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "Set colored logging ('on', 'off', or 'auto', default: 'auto')  'auto' enables colors when output is to a terminal  (env: LLAMA_ARG_LOG_COLORS)",
+      "default": null,
+      "env_var": "LLAMA_ARG_LOG_COLORS",
+      "category": "logging"
+    },
+    {
+      "primary_name": "verbose",
+      "short_flags": [
+        "-v"
+      ],
+      "long_flags": [
+        "--verbose",
+        "--log-verbose"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "Set verbosity level to infinity (i.e. log all messages, useful for  debugging)",
+      "default": null,
+      "env_var": null,
+      "category": "logging"
+    },
+    {
+      "primary_name": "offline",
+      "short_flags": [],
+      "long_flags": [
+        "--offline"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "Offline mode: forces use of cache, prevents network access  (env: LLAMA_ARG_OFFLINE)",
+      "default": null,
+      "env_var": "LLAMA_ARG_OFFLINE",
+      "category": "network"
+    },
+    {
+      "primary_name": "verbosity",
+      "short_flags": [
+        "-lv"
+      ],
+      "long_flags": [
+        "--verbosity",
+        "--log-verbosity"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Set the verbosity threshold. Messages with a higher verbosity will be  ignored. Values:  - 0: generic output  - 1: error  - 2: warning  - 3: info  - 4: trace (more info)  - 5: debug  (default: 3)",
+      "default": "3",
+      "env_var": null,
+      "category": "logging"
+    },
+    {
+      "primary_name": "",
+      "short_flags": [],
+      "long_flags": [],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "(env: LLAMA_ARG_LOG_VERBOSITY)",
+      "default": null,
+      "env_var": "LLAMA_ARG_LOG_VERBOSITY",
+      "category": "logging"
+    },
+    {
+      "primary_name": "log-prefix",
+      "short_flags": [],
+      "long_flags": [
+        "--log-prefix",
+        "--no-log-prefix"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "Enable prefix in log messages  (env: LLAMA_ARG_LOG_PREFIX)",
+      "default": null,
+      "env_var": "LLAMA_ARG_LOG_PREFIX",
+      "category": "logging"
+    },
+    {
+      "primary_name": "log-timestamps",
+      "short_flags": [],
+      "long_flags": [
+        "--log-timestamps",
+        "--no-log-timestamps"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "Enable timestamps in log messages  (env: LLAMA_ARG_LOG_TIMESTAMPS)",
+      "default": null,
+      "env_var": "LLAMA_ARG_LOG_TIMESTAMPS",
+      "category": "logging"
+    },
+    {
+      "primary_name": "spec-draft-type-k",
+      "short_flags": [
+        "-ctkd"
+      ],
+      "long_flags": [
+        "--spec-draft-type-k",
+        "--cache-type-k-draft"
+      ],
+      "arg_type": "TYPE",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "KV cache data type for K for the draft model  allowed values: f32, f16, bf16, q8_0, q4_0, q4_1, iq4_nl, q5_0, q5_1  (default: f16)  (env: LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K)",
+      "default": "f16",
+      "env_var": "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "spec-draft-type-v",
+      "short_flags": [
+        "-ctvd"
+      ],
+      "long_flags": [
+        "--spec-draft-type-v",
+        "--cache-type-v-draft"
+      ],
+      "arg_type": "TYPE",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "KV cache data type for V for the draft model  allowed values: f32, f16, bf16, q8_0, q4_0, q4_1, iq4_nl, q5_0, q5_1  (default: f16)  (env: LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V)",
+      "default": "f16",
+      "env_var": "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "samplers",
+      "short_flags": [],
+      "long_flags": [
+        "--samplers"
+      ],
+      "arg_type": "SAMPLERS",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "samplers that will be used for generation in the order, separated by  ';'  (default:  penalties;dry;top_n_sigma;top_k;typ_p;top_p;min_p;xtc;temperature)",
+      "default": "penalties;dry;top_n_sigma;top_k;typ_p;top_p;min_p;xtc;temperature",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "seed",
+      "short_flags": [
+        "-s"
+      ],
+      "long_flags": [
+        "--seed"
+      ],
+      "arg_type": "SEED",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "RNG seed (default: -1, use random seed for -1)",
+      "default": "-1, use random seed for -1",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "sampler-seq",
+      "short_flags": [],
+      "long_flags": [
+        "--sampler-seq",
+        "--sampling-seq"
+      ],
+      "arg_type": "SEQUENCE",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "simplified sequence for samplers that will be used (default:  edskypmxt)",
+      "default": "edskypmxt",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "ignore-eos",
+      "short_flags": [],
+      "long_flags": [
+        "--ignore-eos"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "ignore end of stream token and continue generating (implies",
+      "default": null,
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "logit-bias",
+      "short_flags": [],
+      "long_flags": [
+        "--logit-bias"
+      ],
+      "arg_type": "EOS-inf",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "",
+      "default": null,
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "temp",
+      "short_flags": [],
+      "long_flags": [
+        "--temp",
+        "--temperature"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "temperature (default: 0.80)",
+      "default": "0.80",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "top-k",
+      "short_flags": [],
+      "long_flags": [
+        "--top-k"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "top-k sampling (default: 40, 0 = disabled)  (env: LLAMA_ARG_TOP_K)",
+      "default": "40, 0 = disabled",
+      "env_var": "LLAMA_ARG_TOP_K",
+      "category": "sampling"
+    },
+    {
+      "primary_name": "top-p",
+      "short_flags": [],
+      "long_flags": [
+        "--top-p"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "top-p sampling (default: 0.95, 1.0 = disabled)",
+      "default": "0.95, 1.0 = disabled",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "min-p",
+      "short_flags": [],
+      "long_flags": [
+        "--min-p"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "min-p sampling (default: 0.05, 0.0 = disabled)",
+      "default": "0.05, 0.0 = disabled",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "top-nsigma",
+      "short_flags": [],
+      "long_flags": [
+        "--top-nsigma",
+        "--top-n-sigma"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "top-n-sigma sampling (default: -1.00, -1.0 = disabled)",
+      "default": "-1.00, -1.0 = disabled",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "xtc-probability",
+      "short_flags": [],
+      "long_flags": [
+        "--xtc-probability"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "xtc probability (default: 0.00, 0.0 = disabled)",
+      "default": "0.00, 0.0 = disabled",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "xtc-threshold",
+      "short_flags": [],
+      "long_flags": [
+        "--xtc-threshold"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "xtc threshold (default: 0.10, 1.0 = disabled)",
+      "default": "0.10, 1.0 = disabled",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "typical",
+      "short_flags": [],
+      "long_flags": [
+        "--typical",
+        "--typical-p"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "locally typical sampling, parameter p (default: 1.00, 1.0 = disabled)",
+      "default": "1.00, 1.0 = disabled",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "repeat-last-n",
+      "short_flags": [],
+      "long_flags": [
+        "--repeat-last-n"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "last n tokens to consider for penalize (default: 64, 0 = disabled, -1  = ctx_size)",
+      "default": "64, 0 = disabled, -1  = ctx_size",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "repeat-penalty",
+      "short_flags": [],
+      "long_flags": [
+        "--repeat-penalty"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "penalize repeat sequence of tokens (default: 1.00, 1.0 = disabled)",
+      "default": "1.00, 1.0 = disabled",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "presence-penalty",
+      "short_flags": [],
+      "long_flags": [
+        "--presence-penalty"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "repeat alpha presence penalty (default: 0.00, 0.0 = disabled)",
+      "default": "0.00, 0.0 = disabled",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "frequency-penalty",
+      "short_flags": [],
+      "long_flags": [
+        "--frequency-penalty"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "repeat alpha frequency penalty (default: 0.00, 0.0 = disabled)",
+      "default": "0.00, 0.0 = disabled",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "dry-multiplier",
+      "short_flags": [],
+      "long_flags": [
+        "--dry-multiplier"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "set DRY sampling multiplier (default: 0.00, 0.0 = disabled)",
+      "default": "0.00, 0.0 = disabled",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "dry-base",
+      "short_flags": [],
+      "long_flags": [
+        "--dry-base"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "set DRY sampling base value (default: 1.75)",
+      "default": "1.75",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "dry-allowed-length",
+      "short_flags": [],
+      "long_flags": [
+        "--dry-allowed-length"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "set allowed length for DRY sampling (default: 2)",
+      "default": "2",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "dry-penalty-last-n",
+      "short_flags": [],
+      "long_flags": [
+        "--dry-penalty-last-n"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "set DRY penalty for the last n tokens (default: -1, 0 = disable, -1 =  context size)",
+      "default": "-1, 0 = disable, -1 =  context size",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "dry-sequence-breaker",
+      "short_flags": [],
+      "long_flags": [
+        "--dry-sequence-breaker"
+      ],
+      "arg_type": "STRING",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "add sequence breaker for DRY sampling, clearing out default breakers  ('\\n', ':', '\"', '*') in the process; use \"none\" to not use any  sequence breakers",
+      "default": null,
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "adaptive-target",
+      "short_flags": [],
+      "long_flags": [
+        "--adaptive-target"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "adaptive-p: select tokens near this probability (valid range 0.0 to  1.0; negative = disabled) (default: -1.00)  [(more info)](https://github.com/ggml-org/llama.cpp/pull/17927)",
+      "default": "-1.00",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "adaptive-decay",
+      "short_flags": [],
+      "long_flags": [
+        "--adaptive-decay"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "adaptive-p: decay rate for target adaptation over time. lower values  are more reactive, higher values are more stable.  (valid range 0.0 to 0.99) (default: 0.90)",
+      "default": "0.90",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "dynatemp-range",
+      "short_flags": [],
+      "long_flags": [
+        "--dynatemp-range"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "dynamic temperature range (default: 0.00, 0.0 = disabled)",
+      "default": "0.00, 0.0 = disabled",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "dynatemp-exp",
+      "short_flags": [],
+      "long_flags": [
+        "--dynatemp-exp"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "dynamic temperature exponent (default: 1.00)",
+      "default": "1.00",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "mirostat",
+      "short_flags": [],
+      "long_flags": [
+        "--mirostat"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "use Mirostat sampling.  Top K, Nucleus and Locally Typical samplers are ignored if used.  (default: 0, 0 = disabled, 1 = Mirostat, 2 = Mirostat 2.0)",
+      "default": "0, 0 = disabled, 1 = Mirostat, 2 = Mirostat 2.0",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "mirostat-lr",
+      "short_flags": [],
+      "long_flags": [
+        "--mirostat-lr"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Mirostat learning rate, parameter eta (default: 0.10)",
+      "default": "0.10",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "mirostat-ent",
+      "short_flags": [],
+      "long_flags": [
+        "--mirostat-ent"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Mirostat target entropy, parameter tau (default: 5.00)",
+      "default": "5.00",
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "logit-bias",
+      "short_flags": [
+        "-l"
+      ],
+      "long_flags": [
+        "--logit-bias"
+      ],
+      "arg_type": "TOKEN_ID(+/-)BIAS",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "modifies the likelihood of token appearing in the completion,  i.e. `--logit-bias 15043+1` to increase likelihood of token ' Hello',  or `--logit-bias 15043-1` to decrease likelihood of token ' Hello'",
+      "default": null,
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "grammar",
+      "short_flags": [],
+      "long_flags": [
+        "--grammar"
+      ],
+      "arg_type": "GRAMMAR",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "BNF-like grammar to constrain generations (see samples in grammars/  dir)",
+      "default": null,
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "grammar-file",
+      "short_flags": [],
+      "long_flags": [
+        "--grammar-file"
+      ],
+      "arg_type": "FNAME",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "file to read grammar from",
+      "default": null,
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "json-schema",
+      "short_flags": [
+        "-j"
+      ],
+      "long_flags": [
+        "--json-schema"
+      ],
+      "arg_type": "SCHEMA",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "JSON schema to constrain generations (https://json-schema.org/), e.g.  `{}` for any JSON object  For schemas w/ external $refs, use --grammar +  example/json_schema_to_grammar.py instead",
+      "default": null,
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "json-schema-file",
+      "short_flags": [
+        "-jf"
+      ],
+      "long_flags": [
+        "--json-schema-file"
+      ],
+      "arg_type": "FILE",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "File containing a JSON schema to constrain generations  (https://json-schema.org/), e.g. `{}` for any JSON object  For schemas w/ external $refs, use --grammar +  example/json_schema_to_grammar.py instead",
+      "default": null,
+      "env_var": null,
+      "category": "sampling"
+    },
+    {
+      "primary_name": "backend-sampling",
+      "short_flags": [
+        "-bs"
+      ],
+      "long_flags": [
+        "--backend-sampling"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "enable backend sampling (experimental) (default: disabled)  (env: LLAMA_ARG_BACKEND_SAMPLING)",
+      "default": "disabled",
+      "env_var": "LLAMA_ARG_BACKEND_SAMPLING",
+      "category": "sampling"
+    },
+    {
+      "primary_name": "spec-draft-hf",
+      "short_flags": [
+        "-hfd",
+        "-hfrd"
+      ],
+      "long_flags": [
+        "--spec-draft-hf",
+        "--hf-repo-draft"
+      ],
+      "arg_type": "<user>/<model>[:quant]",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Same as --hf-repo, but for the draft model (default: unused)  (env: LLAMA_ARG_SPEC_DRAFT_HF_REPO)",
+      "default": "unused",
+      "env_var": "LLAMA_ARG_SPEC_DRAFT_HF_REPO",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "spec-draft-threads",
+      "short_flags": [
+        "-td"
+      ],
+      "long_flags": [
+        "--spec-draft-threads",
+        "--threads-draft"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "number of threads to use during generation (default: same as",
+      "default": null,
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "threads",
+      "short_flags": [],
+      "long_flags": [
+        "--threads"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "",
+      "default": null,
+      "env_var": null,
+      "category": "cpu_threads"
+    },
+    {
+      "primary_name": "spec-draft-threads-batch",
+      "short_flags": [
+        "-tbd"
+      ],
+      "long_flags": [
+        "--spec-draft-threads-batch",
+        "--threads-batch-draft"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "number of threads to use during batch and prompt processing (default:  same as --threads-draft)",
+      "default": "same as --threads-draft",
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-draft-cpu-mask",
+      "short_flags": [
+        "-Cd"
+      ],
+      "long_flags": [
+        "--spec-draft-cpu-mask",
+        "--cpu-mask-draft"
+      ],
+      "arg_type": "M",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Draft model CPU affinity mask. Complements cpu-range-draft (default:  same as --cpu-mask)",
+      "default": "same as --cpu-mask",
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "spec-draft-cpu-range",
+      "short_flags": [
+        "-Crd"
+      ],
+      "long_flags": [
+        "--spec-draft-cpu-range",
+        "--cpu-range-draft"
+      ],
+      "arg_type": "lo-hi",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Ranges of CPUs for affinity. Complements --cpu-mask-draft",
+      "default": null,
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-draft-cpu-strict",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-draft-cpu-strict",
+        "--cpu-strict-draft"
+      ],
+      "arg_type": "<0|1>",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Use strict CPU placement for draft model (default: same as",
+      "default": null,
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "cpu-strict",
+      "short_flags": [],
+      "long_flags": [
+        "--cpu-strict"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "",
+      "default": null,
+      "env_var": null,
+      "category": "cpu_threads"
+    },
+    {
+      "primary_name": "spec-draft-prio",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-draft-prio",
+        "--prio-draft"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "set draft process/thread priority : 0-normal, 1-medium, 2-high,  3-realtime (default: 0)",
+      "default": "0",
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-draft-poll",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-draft-poll",
+        "--poll-draft"
+      ],
+      "arg_type": "<0|1>",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Use polling to wait for draft model work (default: same as --poll)",
+      "default": "same as --poll",
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "spec-draft-cpu-mask-batch",
+      "short_flags": [
+        "-Cbd"
+      ],
+      "long_flags": [
+        "--spec-draft-cpu-mask-batch",
+        "--cpu-mask-batch-draft"
+      ],
+      "arg_type": "M",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Draft model CPU affinity mask. Complements cpu-range-draft (default:  same as --cpu-mask)",
+      "default": "same as --cpu-mask",
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "spec-draft-cpu-strict-batch",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-draft-cpu-strict-batch",
+        "--cpu-strict-batch-draft"
+      ],
+      "arg_type": "<0|1>",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Use strict CPU placement for draft model (default: --cpu-strict-draft)",
+      "default": "--cpu-strict-draft",
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "spec-draft-prio-batch",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-draft-prio-batch",
+        "--prio-batch-draft"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "set draft process/thread priority : 0-normal, 1-medium, 2-high,  3-realtime (default: 0)",
+      "default": "0",
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-draft-poll-batch",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-draft-poll-batch",
+        "--poll-batch-draft"
+      ],
+      "arg_type": "<0|1>",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Use polling to wait for draft model work (default: --poll-draft)",
+      "default": "--poll-draft",
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "spec-draft-override-tensor",
+      "short_flags": [
+        "-otd"
+      ],
+      "long_flags": [
+        "--spec-draft-override-tensor",
+        "--override-tensor-draft"
+      ],
+      "arg_type": "<tensor name pattern>=<buffer type>,...",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "override tensor buffer type for draft model",
+      "default": null,
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "spec-draft-cpu-moe",
+      "short_flags": [
+        "-cmoed"
+      ],
+      "long_flags": [
+        "--spec-draft-cpu-moe",
+        "--cpu-moe-draft"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "keep all Mixture of Experts (MoE) weights in the CPU for the draft  model  (env: LLAMA_ARG_SPEC_DRAFT_CPU_MOE)",
+      "default": null,
+      "env_var": "LLAMA_ARG_SPEC_DRAFT_CPU_MOE",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "spec-draft-n-cpu-moe",
+      "short_flags": [
+        "-ncmoed"
+      ],
+      "long_flags": [
+        "--spec-draft-n-cpu-moe",
+        "--spec-draft-ncmoe",
+        "--n-cpu-moe-draft"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "keep the Mixture of Experts (MoE) weights of the first N layers in the  CPU for the draft model  (env: LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE)",
+      "default": null,
+      "env_var": "LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "spec-draft-n-max",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-draft-n-max"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "number of tokens to draft for speculative decoding (default: 3)  (env: LLAMA_ARG_SPEC_DRAFT_N_MAX)",
+      "default": "3",
+      "env_var": "LLAMA_ARG_SPEC_DRAFT_N_MAX",
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-draft-n-min",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-draft-n-min"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "minimum number of draft tokens to use for speculative decoding  (default: 0)  (env: LLAMA_ARG_SPEC_DRAFT_N_MIN)",
+      "default": "0",
+      "env_var": "LLAMA_ARG_SPEC_DRAFT_N_MIN",
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-draft-p-split",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-draft-p-split",
+        "--draft-p-split"
+      ],
+      "arg_type": "P",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "speculative decoding split probability (default: 0.10)  (env: LLAMA_ARG_SPEC_DRAFT_P_SPLIT)",
+      "default": "0.10",
+      "env_var": "LLAMA_ARG_SPEC_DRAFT_P_SPLIT",
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-draft-p-min",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-draft-p-min",
+        "--draft-p-min"
+      ],
+      "arg_type": "P",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "minimum speculative decoding probability (greedy) (default: 0.00)  (env: LLAMA_ARG_SPEC_DRAFT_P_MIN)",
+      "default": "0.00",
+      "env_var": "LLAMA_ARG_SPEC_DRAFT_P_MIN",
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-draft-backend-sampling",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-draft-backend-sampling",
+        "--no-spec-draft-backend-sampling"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "offload draft sampling to the backend (default: enabled)  (env: LLAMA_ARG_SPEC_DRAFT_BACKEND_SAMPLING)",
+      "default": "enabled",
+      "env_var": "LLAMA_ARG_SPEC_DRAFT_BACKEND_SAMPLING",
+      "category": "sampling"
+    },
+    {
+      "primary_name": "spec-draft-device",
+      "short_flags": [
+        "-devd"
+      ],
+      "long_flags": [
+        "--spec-draft-device",
+        "--device-draft"
+      ],
+      "arg_type": "<dev1,dev2,..>",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "comma-separated list of devices to use for offloading the draft model  (none = don't offload)  use --list-devices to see a list of available devices",
+      "default": null,
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "spec-draft-ngl",
+      "short_flags": [
+        "-ngld"
+      ],
+      "long_flags": [
+        "--spec-draft-ngl",
+        "--gpu-layers-draft",
+        "--n-gpu-layers-draft"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "max. number of draft model layers to store in VRAM, either an exact  number, 'auto', or 'all' (default: auto)  (env: LLAMA_ARG_N_GPU_LAYERS_DRAFT)",
+      "default": "auto",
+      "env_var": "LLAMA_ARG_N_GPU_LAYERS_DRAFT",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "spec-draft-model",
+      "short_flags": [
+        "-md"
+      ],
+      "long_flags": [
+        "--spec-draft-model",
+        "--model-draft"
+      ],
+      "arg_type": "FNAME",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "draft model for speculative decoding (default: unused)  (env: LLAMA_ARG_SPEC_DRAFT_MODEL)",
+      "default": "unused",
+      "env_var": "LLAMA_ARG_SPEC_DRAFT_MODEL",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "spec-type",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-type"
+      ],
+      "arg_type": "none,draft-simple,draft-eagle3,draft-mtp,draft-dflash,ngram-simple,ngram-map-k,ngram-map-k4v,ngram-mod,ngram-cache",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "comma-separated list of types of speculative decoding to use (default:  none)",
+      "default": "none",
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "",
+      "short_flags": [],
+      "long_flags": [],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "(env: LLAMA_ARG_SPEC_TYPE)",
+      "default": null,
+      "env_var": "LLAMA_ARG_SPEC_TYPE",
+      "category": "misc"
+    },
+    {
+      "primary_name": "spec-ngram-mod-n-min",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-mod-n-min"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "minimum number of ngram tokens to use for ngram-based speculative  decoding (default: 48)",
+      "default": "48",
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-mod-n-max",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-mod-n-max"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "maximum number of ngram tokens to use for ngram-based speculative  decoding (default: 64)",
+      "default": "64",
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-mod-n-match",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-mod-n-match"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "ngram-mod lookup length (default: 24)",
+      "default": "24",
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-simple-size-n",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-simple-size-n"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "ngram size N for ngram-simple speculative decoding, length of lookup  n-gram (default: 12)",
+      "default": "12",
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-simple-size-m",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-simple-size-m"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "ngram size M for ngram-simple speculative decoding, length of draft  m-gram (default: 48)",
+      "default": "48",
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-simple-min-hits",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-simple-min-hits"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "minimum hits for ngram-simple speculative decoding (default: 1)",
+      "default": "1",
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-map-k-size-n",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-map-k-size-n"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "ngram size N for ngram-map-k speculative decoding, length of lookup  n-gram (default: 12)",
+      "default": "12",
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-map-k-size-m",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-map-k-size-m"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "ngram size M for ngram-map-k speculative decoding, length of draft  m-gram (default: 48)",
+      "default": "48",
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-map-k-min-hits",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-map-k-min-hits"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "minimum hits for ngram-map-k speculative decoding (default: 1)",
+      "default": "1",
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-map-k4v-size-n",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-map-k4v-size-n"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "ngram size N for ngram-map-k4v speculative decoding, length of lookup  n-gram (default: 12)",
+      "default": "12",
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-map-k4v-size-m",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-map-k4v-size-m"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "ngram size M for ngram-map-k4v speculative decoding, length of draft  m-gram (default: 48)",
+      "default": "48",
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-map-k4v-min-hits",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-map-k4v-min-hits"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "minimum hits for ngram-map-k4v speculative decoding (default: 1)",
+      "default": "1",
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "draft",
+      "short_flags": [],
+      "long_flags": [
+        "--draft",
+        "--draft-n",
+        "--draft-max"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "the argument has been removed. use --spec-draft-n-max or",
+      "default": null,
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-mod-n-max",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-mod-n-max"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "(env: LLAMA_ARG_DRAFT_MAX)",
+      "default": null,
+      "env_var": "LLAMA_ARG_DRAFT_MAX",
+      "category": "speculative"
+    },
+    {
+      "primary_name": "draft-min",
+      "short_flags": [],
+      "long_flags": [
+        "--draft-min",
+        "--draft-n-min"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "the argument has been removed. use --spec-draft-n-min or",
+      "default": null,
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-mod-n-min",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-mod-n-min"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "(env: LLAMA_ARG_DRAFT_MIN)",
+      "default": null,
+      "env_var": "LLAMA_ARG_DRAFT_MIN",
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-size-n",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-size-n"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "the argument has been removed. use the respective",
+      "default": null,
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-"
+      ],
+      "arg_type": "*-size-n or --spec-ngram-mod-n-match",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "",
+      "default": null,
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-size-m",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-size-m"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "the argument has been removed. use the respective",
+      "default": null,
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-"
+      ],
+      "arg_type": "*-size-m",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "",
+      "default": null,
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-min-hits",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-min-hits"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "the argument has been removed. use the respective",
+      "default": null,
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "spec-ngram-",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-ngram-"
+      ],
+      "arg_type": "*-min-hits",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "",
+      "default": null,
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "lookup-cache-static",
+      "short_flags": [
+        "-lcs"
+      ],
+      "long_flags": [
+        "--lookup-cache-static"
+      ],
+      "arg_type": "FNAME",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "path to static lookup cache to use for lookup decoding (not updated by  generation)",
+      "default": null,
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "lookup-cache-dynamic",
+      "short_flags": [
+        "-lcd"
+      ],
+      "long_flags": [
+        "--lookup-cache-dynamic"
+      ],
+      "arg_type": "FNAME",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "path to dynamic lookup cache to use for lookup decoding (updated by  generation)",
+      "default": null,
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "ctx-checkpoints",
+      "short_flags": [
+        "-ctxcp"
+      ],
+      "long_flags": [
+        "--ctx-checkpoints",
+        "--swa-checkpoints"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "max number of context checkpoints to create per slot (default:  32)[(more info)](https://github.com/ggml-org/llama.cpp/pull/15293)  (env: LLAMA_ARG_CTX_CHECKPOINTS)",
+      "default": "32",
+      "env_var": "LLAMA_ARG_CTX_CHECKPOINTS",
+      "category": "context"
+    },
+    {
+      "primary_name": "checkpoint-min-step",
+      "short_flags": [
+        "-cms"
+      ],
+      "long_flags": [
+        "--checkpoint-min-step"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "minimum spacing between context checkpoints in tokens (default: 8192,  0 = no minimum)  (env: LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT)",
+      "default": "8192,  0 = no minimum",
+      "env_var": "LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT",
+      "category": "context"
+    },
+    {
+      "primary_name": "cache-ram",
+      "short_flags": [
+        "-cram"
+      ],
+      "long_flags": [
+        "--cache-ram"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "set the maximum cache size in MiB (default: 8192, -1 - no limit, 0 -  disable)[(more  info)](https://github.com/ggml-org/llama.cpp/pull/16391)  (env: LLAMA_ARG_CACHE_RAM)",
+      "default": "8192, -1 - no limit, 0 -  disable",
+      "env_var": "LLAMA_ARG_CACHE_RAM",
+      "category": "context"
+    },
+    {
+      "primary_name": "kv-unified",
+      "short_flags": [
+        "-kvu",
+        "-no",
+        "-kvu"
+      ],
+      "long_flags": [
+        "--kv-unified",
+        "--no-kv-unified"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "use single unified KV buffer shared across all sequences (default:  enabled if number of slots is auto)  (env: LLAMA_ARG_KV_UNIFIED)",
+      "default": "enabled if number of slots is auto",
+      "env_var": "LLAMA_ARG_KV_UNIFIED",
+      "category": "server"
+    },
+    {
+      "primary_name": "cache-idle-slots",
+      "short_flags": [],
+      "long_flags": [
+        "--cache-idle-slots",
+        "--no-cache-idle-slots"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "save idle slots to the prompt cache on new task, and clear them when  using unified KV (default: enabled, requires cache-ram)  (env: LLAMA_ARG_CACHE_IDLE_SLOTS)",
+      "default": "enabled, requires cache-ram",
+      "env_var": "LLAMA_ARG_CACHE_IDLE_SLOTS",
+      "category": "context"
+    },
+    {
+      "primary_name": "context-shift",
+      "short_flags": [],
+      "long_flags": [
+        "--context-shift",
+        "--no-context-shift"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to use context shift on infinite text generation (default:  disabled)  (env: LLAMA_ARG_CONTEXT_SHIFT)",
+      "default": "disabled",
+      "env_var": "LLAMA_ARG_CONTEXT_SHIFT",
+      "category": "misc"
+    },
+    {
+      "primary_name": "reverse-prompt",
+      "short_flags": [
+        "-r"
+      ],
+      "long_flags": [
+        "--reverse-prompt"
+      ],
+      "arg_type": "PROMPT",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "halt generation at PROMPT, return control in interactive mode",
+      "default": null,
+      "env_var": null,
+      "category": "misc"
+    },
+    {
+      "primary_name": "special",
+      "short_flags": [
+        "-sp"
+      ],
+      "long_flags": [
+        "--special"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "special tokens output enabled (default: false)",
+      "default": "false",
+      "env_var": null,
+      "category": "misc"
+    },
+    {
+      "primary_name": "warmup",
+      "short_flags": [],
+      "long_flags": [
+        "--warmup",
+        "--no-warmup"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to perform warmup with an empty run (default: enabled)",
+      "default": "enabled",
+      "env_var": null,
+      "category": "misc"
+    },
+    {
+      "primary_name": "spm-infill",
+      "short_flags": [],
+      "long_flags": [
+        "--spm-infill"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "use Suffix/Prefix/Middle pattern for infill (instead of  Prefix/Suffix/Middle) as some models prefer this. (default: disabled)",
+      "default": "disabled",
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "pooling",
+      "short_flags": [],
+      "long_flags": [
+        "--pooling"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "pooling type for embeddings, use model default if unspecified  (env: LLAMA_ARG_POOLING)",
+      "default": null,
+      "env_var": "LLAMA_ARG_POOLING",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "parallel",
+      "short_flags": [
+        "-np"
+      ],
+      "long_flags": [
+        "--parallel"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "number of server slots (default: -1, -1 = auto)  (env: LLAMA_ARG_N_PARALLEL)",
+      "default": "-1, -1 = auto",
+      "env_var": "LLAMA_ARG_N_PARALLEL",
+      "category": "server"
+    },
+    {
+      "primary_name": "cont-batching",
+      "short_flags": [
+        "-cb",
+        "-nocb"
+      ],
+      "long_flags": [
+        "--cont-batching",
+        "--no-cont-batching"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to enable continuous batching (a.k.a dynamic batching)  (default: enabled)  (env: LLAMA_ARG_CONT_BATCHING)",
+      "default": "enabled",
+      "env_var": "LLAMA_ARG_CONT_BATCHING",
+      "category": "misc"
+    },
+    {
+      "primary_name": "mmproj",
+      "short_flags": [
+        "-mm"
+      ],
+      "long_flags": [
+        "--mmproj"
+      ],
+      "arg_type": "FILE",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "path to a multimodal projector file. see tools/mtmd/README.md  note: if -hf is used, this argument can be omitted  (env: LLAMA_ARG_MMPROJ)",
+      "default": null,
+      "env_var": "LLAMA_ARG_MMPROJ",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "mmproj-url",
+      "short_flags": [
+        "-mmu"
+      ],
+      "long_flags": [
+        "--mmproj-url"
+      ],
+      "arg_type": "URL",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "URL to a multimodal projector file. see tools/mtmd/README.md  (env: LLAMA_ARG_MMPROJ_URL)",
+      "default": null,
+      "env_var": "LLAMA_ARG_MMPROJ_URL",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "mmproj-auto",
+      "short_flags": [],
+      "long_flags": [
+        "--mmproj-auto",
+        "--no-mmproj",
+        "--no-mmproj-auto"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to use multimodal projector file (if available), useful when  using -hf (default: enabled)  (env: LLAMA_ARG_MMPROJ_AUTO)",
+      "default": "enabled",
+      "env_var": "LLAMA_ARG_MMPROJ_AUTO",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "mmproj-offload",
+      "short_flags": [],
+      "long_flags": [
+        "--mmproj-offload",
+        "--no-mmproj-offload"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to enable GPU offloading for multimodal projector (default:  enabled)  (env: LLAMA_ARG_MMPROJ_OFFLOAD)",
+      "default": "enabled",
+      "env_var": "LLAMA_ARG_MMPROJ_OFFLOAD",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "image-min-tokens",
+      "short_flags": [],
+      "long_flags": [
+        "--image-min-tokens"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "minimum number of tokens each image can take, only used by vision  models with dynamic resolution (default: read from model)  (env: LLAMA_ARG_IMAGE_MIN_TOKENS)",
+      "default": "read from model",
+      "env_var": "LLAMA_ARG_IMAGE_MIN_TOKENS",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "image-max-tokens",
+      "short_flags": [],
+      "long_flags": [
+        "--image-max-tokens"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "maximum number of tokens each image can take, only used by vision  models with dynamic resolution (default: read from model)  (env: LLAMA_ARG_IMAGE_MAX_TOKENS)",
+      "default": "read from model",
+      "env_var": "LLAMA_ARG_IMAGE_MAX_TOKENS",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "mtmd-batch-max-tokens",
+      "short_flags": [],
+      "long_flags": [
+        "--mtmd-batch-max-tokens"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "maximum number of image tokens per batch when encoding images  (default: 1024)  (env: LLAMA_ARG_MTMD_BATCH_MAX_TOKENS)",
+      "default": "1024",
+      "env_var": "LLAMA_ARG_MTMD_BATCH_MAX_TOKENS",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "alias",
+      "short_flags": [
+        "-a"
+      ],
+      "long_flags": [
+        "--alias"
+      ],
+      "arg_type": "STRING",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "set model name aliases, comma-separated (to be used by API)  (env: LLAMA_ARG_ALIAS)",
+      "default": null,
+      "env_var": "LLAMA_ARG_ALIAS",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "tags",
+      "short_flags": [],
+      "long_flags": [
+        "--tags"
+      ],
+      "arg_type": "STRING",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "set model tags, comma-separated (informational, not used for routing)  (env: LLAMA_ARG_TAGS)",
+      "default": null,
+      "env_var": "LLAMA_ARG_TAGS",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "embd-normalize",
+      "short_flags": [],
+      "long_flags": [
+        "--embd-normalize"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "normalisation for embeddings (default: 2) (-1=none, 0=max absolute  int16, 1=taxicab, 2=euclidean, >2=p-norm)",
+      "default": "2",
+      "env_var": null,
+      "category": "ui"
+    },
+    {
+      "primary_name": "host",
+      "short_flags": [],
+      "long_flags": [
+        "--host"
+      ],
+      "arg_type": "HOST",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "ip address to listen, or bind to an UNIX socket if the address ends  with .sock (default: 127.0.0.1)  (env: LLAMA_ARG_HOST)",
+      "default": "127.0.0.1",
+      "env_var": "LLAMA_ARG_HOST",
+      "category": "server"
+    },
+    {
+      "primary_name": "port",
+      "short_flags": [],
+      "long_flags": [
+        "--port"
+      ],
+      "arg_type": "PORT",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "port to listen (default: 8080)  (env: LLAMA_ARG_PORT)",
+      "default": "8080",
+      "env_var": "LLAMA_ARG_PORT",
+      "category": "server"
+    },
+    {
+      "primary_name": "reuse-port",
+      "short_flags": [],
+      "long_flags": [
+        "--reuse-port"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "allow multiple sockets to bind to the same port (default: disabled)  (env: LLAMA_ARG_REUSE_PORT)",
+      "default": "disabled",
+      "env_var": "LLAMA_ARG_REUSE_PORT",
+      "category": "server"
+    },
+    {
+      "primary_name": "path",
+      "short_flags": [],
+      "long_flags": [
+        "--path"
+      ],
+      "arg_type": "PATH",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "path to serve static files from (default: )  (env: LLAMA_ARG_STATIC_PATH)",
+      "default": "",
+      "env_var": "LLAMA_ARG_STATIC_PATH",
+      "category": "server"
+    },
+    {
+      "primary_name": "api-prefix",
+      "short_flags": [],
+      "long_flags": [
+        "--api-prefix"
+      ],
+      "arg_type": "PREFIX",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "prefix path the server serves from, without the trailing slash  (default: )  (env: LLAMA_ARG_API_PREFIX)",
+      "default": "",
+      "env_var": "LLAMA_ARG_API_PREFIX",
+      "category": "server"
+    },
+    {
+      "primary_name": "ui-config",
+      "short_flags": [],
+      "long_flags": [
+        "--ui-config",
+        "--webui-config"
+      ],
+      "arg_type": "JSON",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "JSON that provides default UI settings (overrides UI defaults)  (env: LLAMA_ARG_UI_CONFIG)",
+      "default": null,
+      "env_var": "LLAMA_ARG_UI_CONFIG",
+      "category": "ui"
+    },
+    {
+      "primary_name": "ui-config-file",
+      "short_flags": [],
+      "long_flags": [
+        "--ui-config-file",
+        "--webui-config-file"
+      ],
+      "arg_type": "PATH",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "JSON file that provides default UI settings (overrides UI defaults)  (env: LLAMA_ARG_UI_CONFIG_FILE)",
+      "default": null,
+      "env_var": "LLAMA_ARG_UI_CONFIG_FILE",
+      "category": "ui"
+    },
+    {
+      "primary_name": "ui-mcp-proxy",
+      "short_flags": [],
+      "long_flags": [
+        "--ui-mcp-proxy",
+        "--webui-mcp-proxy",
+        "--no-ui-mcp-proxy",
+        "--no-webui-mcp-proxy"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "experimental: whether to enable MCP CORS proxy - do not enable in  untrusted environments (default: disabled)  (env: LLAMA_ARG_UI_MCP_PROXY)",
+      "default": "disabled",
+      "env_var": "LLAMA_ARG_UI_MCP_PROXY",
+      "category": "ui"
+    },
+    {
+      "primary_name": "tools",
+      "short_flags": [],
+      "long_flags": [
+        "--tools"
+      ],
+      "arg_type": "TOOL1,TOOL2,...",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "experimental: whether to enable built-in tools for AI agents - do not  enable in untrusted environments (default: no tools)  specify \"all\" to enable all tools  available tools: read_file, file_glob_search, grep_search,  exec_shell_command, write_file, edit_file, get_datetime  (env: LLAMA_ARG_TOOLS)",
+      "default": "no tools",
+      "env_var": "LLAMA_ARG_TOOLS",
+      "category": "ui"
+    },
+    {
+      "primary_name": "agent",
+      "short_flags": [
+        "-ag",
+        "-no",
+        "-ag"
+      ],
+      "long_flags": [
+        "--agent",
+        "--no-agent"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to enable CORS proxy and all built-in tools - do not enable in  untrusted environments (default: disabled)  (env: LLAMA_ARG_AGENT)",
+      "default": "disabled",
+      "env_var": "LLAMA_ARG_AGENT",
+      "category": "ui"
+    },
+    {
+      "primary_name": "ui",
+      "short_flags": [],
+      "long_flags": [
+        "--ui",
+        "--webui",
+        "--no-ui",
+        "--no-webui"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to enable the Web UI (default: enabled)  (env: LLAMA_ARG_UI)",
+      "default": "enabled",
+      "env_var": "LLAMA_ARG_UI",
+      "category": "ui"
+    },
+    {
+      "primary_name": "embedding",
+      "short_flags": [],
+      "long_flags": [
+        "--embedding",
+        "--embeddings"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "restrict to only support embedding use case; use only with dedicated  embedding models (default: disabled)  (env: LLAMA_ARG_EMBEDDINGS)",
+      "default": "disabled",
+      "env_var": "LLAMA_ARG_EMBEDDINGS",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "rerank",
+      "short_flags": [],
+      "long_flags": [
+        "--rerank",
+        "--reranking"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "enable reranking endpoint on server (default: disabled)  (env: LLAMA_ARG_RERANKING)",
+      "default": "disabled",
+      "env_var": "LLAMA_ARG_RERANKING",
+      "category": "ui"
+    },
+    {
+      "primary_name": "api-key",
+      "short_flags": [],
+      "long_flags": [
+        "--api-key"
+      ],
+      "arg_type": "KEY",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "API key to use for authentication, multiple keys can be provided as a  comma-separated list (default: none)  (env: LLAMA_API_KEY)",
+      "default": "none",
+      "env_var": "LLAMA_API_KEY",
+      "category": "server"
+    },
+    {
+      "primary_name": "api-key-file",
+      "short_flags": [],
+      "long_flags": [
+        "--api-key-file"
+      ],
+      "arg_type": "FNAME",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "path to file containing API keys, one per line; lines starting with a  hash are treated as comments (default: none)  (env: LLAMA_ARG_API_KEY_FILE)",
+      "default": "none",
+      "env_var": "LLAMA_ARG_API_KEY_FILE",
+      "category": "server"
+    },
+    {
+      "primary_name": "ssl-key-file",
+      "short_flags": [],
+      "long_flags": [
+        "--ssl-key-file"
+      ],
+      "arg_type": "FNAME",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "path to file a PEM-encoded SSL private key  (env: LLAMA_ARG_SSL_KEY_FILE)",
+      "default": null,
+      "env_var": "LLAMA_ARG_SSL_KEY_FILE",
+      "category": "server"
+    },
+    {
+      "primary_name": "ssl-cert-file",
+      "short_flags": [],
+      "long_flags": [
+        "--ssl-cert-file"
+      ],
+      "arg_type": "FNAME",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "path to file a PEM-encoded SSL certificate  (env: LLAMA_ARG_SSL_CERT_FILE)",
+      "default": null,
+      "env_var": "LLAMA_ARG_SSL_CERT_FILE",
+      "category": "server"
+    },
+    {
+      "primary_name": "chat-template-kwargs",
+      "short_flags": [],
+      "long_flags": [
+        "--chat-template-kwargs"
+      ],
+      "arg_type": "STRING",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "sets additional params for the json template parser, must be a valid  json object string, e.g. '{\"key1\":\"value1\",\"key2\":\"value2\"}'  (env: LLAMA_ARG_CHAT_TEMPLATE_KWARGS)",
+      "default": null,
+      "env_var": "LLAMA_ARG_CHAT_TEMPLATE_KWARGS",
+      "category": "sampling"
+    },
+    {
+      "primary_name": "timeout",
+      "short_flags": [
+        "-to"
+      ],
+      "long_flags": [
+        "--timeout"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "server read/write timeout in seconds (default: 3600)  (env: LLAMA_ARG_TIMEOUT)",
+      "default": "3600",
+      "env_var": "LLAMA_ARG_TIMEOUT",
+      "category": "server"
+    },
+    {
+      "primary_name": "sse-ping-interval",
+      "short_flags": [],
+      "long_flags": [
+        "--sse-ping-interval"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "server SSE ping interval in seconds (-1 = disabled, default: 30)  (env: LLAMA_ARG_SSE_PING_INTERVAL)",
+      "default": null,
+      "env_var": "LLAMA_ARG_SSE_PING_INTERVAL",
+      "category": "server"
+    },
+    {
+      "primary_name": "threads-http",
+      "short_flags": [],
+      "long_flags": [
+        "--threads-http"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "number of threads used to process HTTP requests (default: -1)  (env: LLAMA_ARG_THREADS_HTTP)",
+      "default": "-1",
+      "env_var": "LLAMA_ARG_THREADS_HTTP",
+      "category": "server"
+    },
+    {
+      "primary_name": "cache-prompt",
+      "short_flags": [],
+      "long_flags": [
+        "--cache-prompt",
+        "--no-cache-prompt"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to enable prompt caching (default: enabled)  (env: LLAMA_ARG_CACHE_PROMPT)",
+      "default": "enabled",
+      "env_var": "LLAMA_ARG_CACHE_PROMPT",
+      "category": "server"
+    },
+    {
+      "primary_name": "cache-reuse",
+      "short_flags": [],
+      "long_flags": [
+        "--cache-reuse"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "min chunk size to attempt reusing from the cache via KV shifting,  requires prompt caching to be enabled (default: 0)  [(card)](https://ggml.ai/f0.png)  (env: LLAMA_ARG_CACHE_REUSE)",
+      "default": "0",
+      "env_var": "LLAMA_ARG_CACHE_REUSE",
+      "category": "sampling"
+    },
+    {
+      "primary_name": "metrics",
+      "short_flags": [],
+      "long_flags": [
+        "--metrics"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "enable prometheus compatible metrics endpoint (default: disabled)  (env: LLAMA_ARG_ENDPOINT_METRICS)",
+      "default": "disabled",
+      "env_var": "LLAMA_ARG_ENDPOINT_METRICS",
+      "category": "server"
+    },
+    {
+      "primary_name": "props",
+      "short_flags": [],
+      "long_flags": [
+        "--props"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "enable changing global properties via POST /props (default: disabled)  (env: LLAMA_ARG_ENDPOINT_PROPS)",
+      "default": "disabled",
+      "env_var": "LLAMA_ARG_ENDPOINT_PROPS",
+      "category": "context"
+    },
+    {
+      "primary_name": "slots",
+      "short_flags": [],
+      "long_flags": [
+        "--slots",
+        "--no-slots"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "expose slots monitoring endpoint (default: enabled)  (env: LLAMA_ARG_ENDPOINT_SLOTS)",
+      "default": "enabled",
+      "env_var": "LLAMA_ARG_ENDPOINT_SLOTS",
+      "category": "server"
+    },
+    {
+      "primary_name": "slot-save-path",
+      "short_flags": [],
+      "long_flags": [
+        "--slot-save-path"
+      ],
+      "arg_type": "PATH",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "path to save slot kv cache (default: disabled)",
+      "default": "disabled",
+      "env_var": null,
+      "category": "server"
+    },
+    {
+      "primary_name": "media-path",
+      "short_flags": [],
+      "long_flags": [
+        "--media-path"
+      ],
+      "arg_type": "PATH",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "directory for loading local media files; files can be accessed via  file:// URLs using relative paths (default: disabled)",
+      "default": "disabled",
+      "env_var": null,
+      "category": "server"
+    },
+    {
+      "primary_name": "models-dir",
+      "short_flags": [],
+      "long_flags": [
+        "--models-dir"
+      ],
+      "arg_type": "PATH",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "directory containing models for the router server (default: disabled)  (env: LLAMA_ARG_MODELS_DIR)",
+      "default": "disabled",
+      "env_var": "LLAMA_ARG_MODELS_DIR",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "models-preset",
+      "short_flags": [],
+      "long_flags": [
+        "--models-preset"
+      ],
+      "arg_type": "PATH",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "path to INI file containing model presets for the router server  (default: disabled)  (env: LLAMA_ARG_MODELS_PRESET)",
+      "default": "disabled",
+      "env_var": "LLAMA_ARG_MODELS_PRESET",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "models-max",
+      "short_flags": [],
+      "long_flags": [
+        "--models-max"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "for router server, maximum number of models to load simultaneously  (default: 4, 0 = unlimited)  (env: LLAMA_ARG_MODELS_MAX)",
+      "default": "4, 0 = unlimited",
+      "env_var": "LLAMA_ARG_MODELS_MAX",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "models-autoload",
+      "short_flags": [],
+      "long_flags": [
+        "--models-autoload",
+        "--no-models-autoload"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "for router server, whether to automatically load models (default:  enabled)  (env: LLAMA_ARG_MODELS_AUTOLOAD)",
+      "default": "enabled",
+      "env_var": "LLAMA_ARG_MODELS_AUTOLOAD",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "jinja",
+      "short_flags": [],
+      "long_flags": [
+        "--jinja",
+        "--no-jinja"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to use jinja template engine for chat (default: enabled)  (env: LLAMA_ARG_JINJA)",
+      "default": "enabled",
+      "env_var": "LLAMA_ARG_JINJA",
+      "category": "sampling"
+    },
+    {
+      "primary_name": "reasoning-format",
+      "short_flags": [],
+      "long_flags": [
+        "--reasoning-format"
+      ],
+      "arg_type": "FORMAT",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "controls whether thought tags are allowed and/or extracted from the  response, and in which format they're returned; one of:  - none: leaves thoughts unparsed in `message.content`  - deepseek: puts thoughts in `message.reasoning_content`  - deepseek-legacy: keeps `<think>` tags in `message.content` while  also populating `message.reasoning_content`  (default: auto)  (env: LLAMA_ARG_THINK)",
+      "default": "auto",
+      "env_var": "LLAMA_ARG_THINK",
+      "category": "context"
+    },
+    {
+      "primary_name": "reasoning",
+      "short_flags": [
+        "-rea"
+      ],
+      "long_flags": [
+        "--reasoning"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "Use reasoning/thinking in the chat ('on', 'off', or 'auto', default:  'auto' (detect from template))  (env: LLAMA_ARG_REASONING)",
+      "default": null,
+      "env_var": "LLAMA_ARG_REASONING",
+      "category": "sampling"
+    },
+    {
+      "primary_name": "reasoning-budget",
+      "short_flags": [],
+      "long_flags": [
+        "--reasoning-budget"
+      ],
+      "arg_type": "N",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "token budget for thinking: -1 for unrestricted, 0 for immediate end,  N>0 for token budget (default: -1)  (env: LLAMA_ARG_THINK_BUDGET)",
+      "default": "-1",
+      "env_var": "LLAMA_ARG_THINK_BUDGET",
+      "category": "reasoning"
+    },
+    {
+      "primary_name": "reasoning-budget-message",
+      "short_flags": [],
+      "long_flags": [
+        "--reasoning-budget-message"
+      ],
+      "arg_type": "MESSAGE",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "message injected before the end-of-thinking tag when reasoning budget  is exhausted (default: none)  (env: LLAMA_ARG_THINK_BUDGET_MESSAGE)",
+      "default": "none",
+      "env_var": "LLAMA_ARG_THINK_BUDGET_MESSAGE",
+      "category": "reasoning"
+    },
+    {
+      "primary_name": "reasoning-preserve",
+      "short_flags": [],
+      "long_flags": [
+        "--reasoning-preserve",
+        "--no-reasoning-preserve"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "preserve reasoning trace in the full history, not just the last  assistant message (default: template default)  compatible with certain templates having 'supports_preserve_reasoning'  capability  example:  https://docs.z.ai/guides/capabilities/thinking-mode#preserved-thinking  (env: LLAMA_ARG_REASONING_PRESERVE)",
+      "default": "template default",
+      "env_var": "LLAMA_ARG_REASONING_PRESERVE",
+      "category": "sampling"
+    },
+    {
+      "primary_name": "chat-template",
+      "short_flags": [],
+      "long_flags": [
+        "--chat-template"
+      ],
+      "arg_type": "JINJA_TEMPLATE",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "set custom jinja chat template (default: template taken from model's  metadata)  if suffix/prefix are specified, template will be disabled  only commonly used templates are accepted (unless --jinja is set  before this flag):  list of built-in templates:  bailing, bailing-think, bailing2, chatglm3, chatglm4, chatml,  command-r, deepseek, deepseek-ocr, deepseek2, deepseek3, exaone-moe,  exaone3, exaone4, falcon3, gemma, gigachat, glmedge, gpt-oss, granite,  granite-4.0, granite-4.1, grok-2, hunyuan-dense, hunyuan-moe,  hunyuan-vl, kimi-k2, llama2, llama2-sys, llama2-sys-bos,  llama2-sys-strip, llama3, llama4, megrez, minicpm, mistral-v1,  mistral-v3, mistral-v3-tekken, mistral-v7, mistral-v7-tekken, monarch,  openchat, orion, pangu-embedded, phi3, phi4, rwkv-world, seed_oss,  smolvlm, solar-open, vicuna, vicuna-orca, yandex, zephyr  (env: LLAMA_ARG_CHAT_TEMPLATE)",
+      "default": "template taken from model's  metadata",
+      "env_var": "LLAMA_ARG_CHAT_TEMPLATE",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "chat-template-file",
+      "short_flags": [],
+      "long_flags": [
+        "--chat-template-file"
+      ],
+      "arg_type": "JINJA_TEMPLATE_FILE",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "set custom jinja chat template file (default: template taken from  model's metadata)  if suffix/prefix are specified, template will be disabled  only commonly used templates are accepted (unless --jinja is set  before this flag):  list of built-in templates:  bailing, bailing-think, bailing2, chatglm3, chatglm4, chatml,  command-r, deepseek, deepseek-ocr, deepseek2, deepseek3, exaone-moe,  exaone3, exaone4, falcon3, gemma, gigachat, glmedge, gpt-oss, granite,  granite-4.0, granite-4.1, grok-2, hunyuan-dense, hunyuan-moe,  hunyuan-vl, kimi-k2, llama2, llama2-sys, llama2-sys-bos,  llama2-sys-strip, llama3, llama4, megrez, minicpm, mistral-v1,  mistral-v3, mistral-v3-tekken, mistral-v7, mistral-v7-tekken, monarch,  openchat, orion, pangu-embedded, phi3, phi4, rwkv-world, seed_oss,  smolvlm, solar-open, vicuna, vicuna-orca, yandex, zephyr  (env: LLAMA_ARG_CHAT_TEMPLATE_FILE)",
+      "default": "template taken from  model's metadata",
+      "env_var": "LLAMA_ARG_CHAT_TEMPLATE_FILE",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "skip-chat-parsing",
+      "short_flags": [],
+      "long_flags": [
+        "--skip-chat-parsing",
+        "--no-skip-chat-parsing"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "force a pure content parser, even if a Jinja template is specified;  model will output everything in the content section, including any  reasoning and/or tool calls (default: disabled)  (env: LLAMA_ARG_SKIP_CHAT_PARSING)",
+      "default": "disabled",
+      "env_var": "LLAMA_ARG_SKIP_CHAT_PARSING",
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "prefill-assistant",
+      "short_flags": [],
+      "long_flags": [
+        "--prefill-assistant",
+        "--no-prefill-assistant"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to prefill the assistant's response if the last message is an  assistant message (default: prefill enabled)  when this flag is set, if the last message is an assistant message  then it will be treated as a full message and not prefilled",
+      "default": "prefill enabled",
+      "env_var": null,
+      "category": "ui"
+    },
+    {
+      "primary_name": "",
+      "short_flags": [],
+      "long_flags": [],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "(env: LLAMA_ARG_PREFILL_ASSISTANT)",
+      "default": null,
+      "env_var": "LLAMA_ARG_PREFILL_ASSISTANT",
+      "category": "misc"
+    },
+    {
+      "primary_name": "slot-prompt-similarity",
+      "short_flags": [
+        "-sps"
+      ],
+      "long_flags": [
+        "--slot-prompt-similarity"
+      ],
+      "arg_type": "SIMILARITY",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "how much the prompt of a request must match the prompt of a slot in  order to use that slot (default: 0.10, 0.0 = disabled)",
+      "default": "0.10, 0.0 = disabled",
+      "env_var": null,
+      "category": "ui"
+    },
+    {
+      "primary_name": "lora-init-without-apply",
+      "short_flags": [],
+      "long_flags": [
+        "--lora-init-without-apply"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "load LoRA adapters without applying them (apply later via POST  /lora-adapters) (default: disabled)",
+      "default": "disabled",
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "sleep-idle-seconds",
+      "short_flags": [],
+      "long_flags": [
+        "--sleep-idle-seconds"
+      ],
+      "arg_type": "SECONDS",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "number of seconds of idleness after which the server will sleep  (default: -1; -1 = disabled)",
+      "default": "-1; -1 = disabled",
+      "env_var": null,
+      "category": "misc"
+    },
+    {
+      "primary_name": "log-prompts-dir",
+      "short_flags": [],
+      "long_flags": [
+        "--log-prompts-dir"
+      ],
+      "arg_type": "PATH",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "Log prompts to directory (auto-created if not present; only used for  debugging, default: disabled)",
+      "default": null,
+      "env_var": null,
+      "category": "logging"
+    },
+    {
+      "primary_name": "model-vocoder",
+      "short_flags": [
+        "-mv"
+      ],
+      "long_flags": [
+        "--model-vocoder"
+      ],
+      "arg_type": "FNAME",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "vocoder model for audio generation (default: unused)",
+      "default": "unused",
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "tts-use-guide-tokens",
+      "short_flags": [],
+      "long_flags": [
+        "--tts-use-guide-tokens"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "Use guide tokens to improve TTS word recall",
+      "default": null,
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "embd-gemma-default",
+      "short_flags": [],
+      "long_flags": [
+        "--embd-gemma-default"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "use default EmbeddingGemma model (note: can download weights from the  internet)",
+      "default": null,
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "fim-qwen-1",
+      "short_flags": [],
+      "long_flags": [
+        "--fim-qwen-1"
+      ],
+      "arg_type": ".5b-default",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "use default Qwen 2.5 Coder 1.5B (note: can download weights from the  internet)",
+      "default": null,
+      "env_var": null,
+      "category": "defaults_presets"
+    },
+    {
+      "primary_name": "fim-qwen-3b-default",
+      "short_flags": [],
+      "long_flags": [
+        "--fim-qwen-3b-default"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "use default Qwen 2.5 Coder 3B (note: can download weights from the  internet)",
+      "default": null,
+      "env_var": null,
+      "category": "defaults_presets"
+    },
+    {
+      "primary_name": "fim-qwen-7b-default",
+      "short_flags": [],
+      "long_flags": [
+        "--fim-qwen-7b-default"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "use default Qwen 2.5 Coder 7B (note: can download weights from the  internet)",
+      "default": null,
+      "env_var": null,
+      "category": "defaults_presets"
+    },
+    {
+      "primary_name": "fim-qwen-7b-spec",
+      "short_flags": [],
+      "long_flags": [
+        "--fim-qwen-7b-spec"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "use Qwen 2.5 Coder 7B + 0.5B draft for speculative decoding (note: can  download weights from the internet)",
+      "default": null,
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "fim-qwen-14b-spec",
+      "short_flags": [],
+      "long_flags": [
+        "--fim-qwen-14b-spec"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "use Qwen 2.5 Coder 14B + 0.5B draft for speculative decoding (note:  can download weights from the internet)",
+      "default": null,
+      "env_var": null,
+      "category": "speculative"
+    },
+    {
+      "primary_name": "fim-qwen-30b-default",
+      "short_flags": [],
+      "long_flags": [
+        "--fim-qwen-30b-default"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "use default Qwen 3 Coder 30B A3B Instruct (note: can download weights  from the internet)",
+      "default": null,
+      "env_var": null,
+      "category": "defaults_presets"
+    },
+    {
+      "primary_name": "gpt-oss-20b-default",
+      "short_flags": [],
+      "long_flags": [
+        "--gpt-oss-20b-default"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "use gpt-oss-20b (note: can download weights from the internet)",
+      "default": null,
+      "env_var": null,
+      "category": "defaults_presets"
+    },
+    {
+      "primary_name": "gpt-oss-120b-default",
+      "short_flags": [],
+      "long_flags": [
+        "--gpt-oss-120b-default"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "use gpt-oss-120b (note: can download weights from the internet)",
+      "default": null,
+      "env_var": null,
+      "category": "defaults_presets"
+    },
+    {
+      "primary_name": "vision-gemma-4b-default",
+      "short_flags": [],
+      "long_flags": [
+        "--vision-gemma-4b-default"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "use Gemma 3 4B QAT (note: can download weights from the internet)",
+      "default": null,
+      "env_var": null,
+      "category": "defaults_presets"
+    },
+    {
+      "primary_name": "vision-gemma-12b-default",
+      "short_flags": [],
+      "long_flags": [
+        "--vision-gemma-12b-default"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "use Gemma 3 12B QAT (note: can download weights from the internet)",
+      "default": null,
+      "env_var": null,
+      "category": "defaults_presets"
+    },
+    {
+      "primary_name": "spec-default",
+      "short_flags": [],
+      "long_flags": [
+        "--spec-default"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "enable default speculative decoding config",
+      "default": null,
+      "env_var": null,
+      "category": "defaults_presets"
+    }
+  ]
+}

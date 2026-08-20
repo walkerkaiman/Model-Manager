@@ -1,0 +1,13 @@
+--flash-attn: 'on'
+--min-p: '0.0'
+--presence-penalty: '0.0'
+--repeat-penalty: '1.0'
+--temp: '0.6'
+--tensor-split: 1,1
+--top-k: '20'
+--top-p: '0.95'
+cuda_devices:
+- '0'
+- '1'
+description: Qwen3.6 40B David, dual GPU, low temp
+model: DavidAU/Qwen3.6-40B-Claude-4.6-Opus-Deckard-Heretic-Uncensored-Thinking-NEO-CODE-Di-IMatrix-MAX-GGUF:Q6_K

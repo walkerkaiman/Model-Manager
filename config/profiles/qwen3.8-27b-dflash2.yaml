@@ -1,0 +1,14 @@
+--ctx-size: '32768'
+--flash-attn: 'on'
+--repeat-penalty: '1.1'
+--temp: '1.0'
+--tensor-split: 1,1
+--top-k: '20'
+--top-p: '0.95'
+cuda_devices:
+- '0'
+- '1'
+description: "Qwen3.8 27B Q5_K_L + DFlash2 spec-draft \u2014 dual GPU, runs under\
+  \ the DFlash2 build binary"
+dflash2: true
+model: bartowski/Qwen3.8-27B-GGUF:Q5_K_L

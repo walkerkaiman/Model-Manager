@@ -1,0 +1,11 @@
+--ctx-size: '32768'
+--flash-attn: 'on'
+--repeat-penalty: '1.1'
+--temp: '1.0'
+--top-k: '20'
+--top-p: '0.95'
+cuda_devices:
+- '0'
+description: "Qwen3.8 27B OrcaRouter Q4_K_M (chimingw) \u2014 single GPU, KV spill\
+  \ allowed"
+model: chimingw/Qwen3.8-27B-Uncensored-OrcaRouter-GGUF:Q4_K_M

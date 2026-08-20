@@ -1,0 +1,376 @@
+"""CLI frontend for the llama.cpp Model Manager.
+
+Provides commands for managing model profiles, launching/stopping
+llama serve instances, and generating shell scripts.
+
+Usage:
+    uv run model_manager serve <profile>      # Launch a profile
+    uv run model_manager stop                  # Stop running instance
+    uv run model_manager status                # Check status
+    uv run model_manager list                  # List profiles
+    uv run model_manager show <profile>        # Show profile details
+    uv run model_manager create <name>         # Create new profile
+    uv run model_manager generate <profile>    # Generate .sh script from profile
+    uv run model_manager params                # List llama serve parameters
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import List, Optional
+
+import typer
+import yaml
+
+from model_manager import ModelManager, ModelProfile, PROJECT_ROOT
+from llama_params import param_registry
+
+app = typer.Typer(
+    name="model_manager",
+    help="Model Manager for llama.cpp serve — manage profiles, launch, and stop instances.",
+    no_args_is_help=True,
+)
+
+# Sub-app for param listing
+param_app = typer.Typer(name="params", help="List and search llama serve parameters.")
+
+
+# -- Helper ------------------------------------------------------------------
+
+def get_mm() -> ModelManager:
+    return ModelManager()
+
+
+def format_profile_table(profiles: List[str]) -> None:
+    """Print a nice table of profiles."""
+    mm = get_mm()
+    if not profiles:
+        print("No profiles found.")
+        return
+
+    # Collect profile info
+    rows = []
+    for name in profiles:
+        try:
+            profile = mm.load_profile(name)
+            model_short = profile.model.split(":")[0] if ":" in profile.model else profile.model
+            if "/" in model_short:
+                model_short = model_short.split("/")[-1] if "/" in model_short.rsplit("/", 1)[0].split("/")[-1] else model_short
+            cuda = ",".join(profile.cuda_devices or ["?"])
+            rows.append((name, model_short, cuda, profile.description))
+        except Exception as e:
+            rows.append((name, "ERROR", "", str(e)))
+
+    # Print table
+    print(f"{'Profile':<30} {'Model':<35} {'CUDA':<8} {'Description'}")
+    print("-" * 100)
+    for name, model, cuda, desc in rows:
+        print(f"{name:<30} {model:<35} {cuda:<8} {desc}")
+
+
+# -- Commands ----------------------------------------------------------------
+
+@app.command()
+def list():
+    """List all available profiles."""
+    mm = get_mm()
+    profiles = mm.list_profiles()
+    format_profile_table(profiles)
+    print(f"\nTotal: {len(profiles)} profiles")
+
+
+@app.command()
+def show(profile: str = typer.Argument(..., help="Profile name to show")):
+    """Show details of a profile."""
+    mm = get_mm()
+    try:
+        p = mm.load_profile(profile)
+    except FileNotFoundError as e:
+        print(f"Error: {e}")
+        raise typer.Exit(1)
+
+    print(f"Profile: {p.name}")
+    if p.description:
+        print(f"Description: {p.description}")
+    print(f"Model: {p.model}")
+    if p.cuda_devices:
+        print(f"CUDA devices: {','.join(p.cuda_devices)}")
+    if p.host:
+        print(f"Host: {p.host}")
+    if p.port:
+        print(f"Port: {p.port}")
+    if p.params:
+        print("Parameters:")
+        for flag, value in sorted(p.params.items()):
+            param = param_registry.lookup(flag)
+            known = param.category if param else "unknown"
+            print(f"  {flag:<30} = {value}  [{known}]")
+
+
+@app.command()
+def serve(
+    profile: str = typer.Argument(None, help="Profile name to launch"),
+    model: str = typer.Option(None, "--model", "-m", help="HuggingFace repo or local model path"),
+    temp: float = typer.Option(None, "--temp", help="Temperature"),
+    top_p: float = typer.Option(None, "--top-p", help="Top-p sampling"),
+    top_k: int = typer.Option(None, "--top-k", help="Top-k sampling"),
+    repeat_penalty: float = typer.Option(None, "--repeat-penalty", help="Repeat penalty"),
+    ctx_size: int = typer.Option(None, "--ctx-size", "-c", help="Context size"),
+    gpu_layers: str = typer.Option(None, "--n-gpu-layers", help="GPU layers (e.g. 'all' or 999)"),
+    tensor_split: str = typer.Option(None, "--tensor-split", help="Tensor split e.g. '1,1'"),
+    cuda: str = typer.Option(None, "--cuda", "-g", help="CUDA devices e.g. '0' or '0,1'"),
+    port: int = typer.Option(None, "--port", help="Port override"),
+    host: str = typer.Option(None, "--host", help="Host override"),
+    dflash2: bool = typer.Option(False, "--dflash2/--no-dflash2", help="Enable DFlash2 spec-draft addon (if one is registered for this model)"),
+    extra: Optional[List[str]] = typer.Option(None, "--extra", "-e", help="Extra params in form 'flag=value'"),
+):
+    """Launch a llama serve instance from a profile or inline model."""
+    mm = get_mm()
+
+    if mm.is_running():
+        pid = mm._read_pid()
+        print(f"Already running (PID: {pid}). Use 'stop' first.")
+        raise typer.Exit(1)
+
+    # Build inline params
+    extra_params: dict = {}
+    if temp is not None:
+        extra_params["--temp"] = temp
+    if top_p is not None:
+        extra_params["--top-p"] = top_p
+    if top_k is not None:
+        extra_params["--top-k"] = top_k
+    if repeat_penalty is not None:
+        extra_params["--repeat-penalty"] = repeat_penalty
+    if ctx_size is not None:
+        extra_params["--ctx-size"] = ctx_size
+    if gpu_layers is not None:
+        extra_params["--n-gpu-layers"] = gpu_layers
+    if tensor_split is not None:
+        extra_params["--tensor-split"] = tensor_split
+    if port is not None:
+        extra_params["--port"] = port
+    if host is not None:
+        extra_params["--host"] = host
+    if extra:
+        for e in extra:
+            if "=" not in e:
+                print(f"Error: --extra must be in format 'flag=value', got: {e}")
+                raise typer.Exit(1)
+            k, v = e.split("=", 1)
+            # Validate the flag exists in the registry
+            if not param_registry.lookup(k):
+                print(f"Warning: '{k}' is not a recognized llama serve flag, passing through anyway.")
+            extra_params[k] = v
+
+    if cuda:
+        cuda_list = [c.strip() for c in cuda.split(",")]
+    else:
+        cuda_list = None
+
+    if profile and model:
+        print("Error: provide either profile or model, not both.")
+        raise typer.Exit(1)
+
+    if not profile and not model:
+        print("Error: must specify either --profile or --model.")
+        raise typer.Exit(1)
+
+    if profile and not model:
+        # Load existing profile, apply overrides
+        p = mm.load_profile(profile)
+        if cuda_list:
+            p.cuda_devices = cuda_list
+        p.params.update(extra_params)
+    else:
+        # Create inline profile
+        p = ModelProfile(
+            name="inline",
+            model=model,
+            cuda_devices=cuda_list,
+            params=extra_params,
+        )
+
+    # Build command (dry run first)
+    cmd, env = p.to_command(mm.llama_bin, mm.host, mm.port, mm.dflash2_bin)
+    print(f"Command: {' '.join(cmd[:3])} ... ({len(cmd)} args total)")
+    print(f"  Host: {mm.host}")
+    print(f"  Port: {mm.port}")
+    if cuda_list:
+        print(f"  CUDA: {','.join(cuda_list)}")
+
+    # Launch
+    mm.launch(
+        profile_name=profile if profile and not model else None,
+        model=model,
+        extra_params=extra_params,
+        dflash2=dflash2 or bool(getattr(p, "dflash2", False)),
+    )
+
+
+@app.command()
+def stop(
+    force: bool = typer.Option(False, "--force", "-f", help="Force kill (SIGKILL)"),
+):
+    """Stop the running llama serve instance."""
+    mm = get_mm()
+    mm.stop(force=force)
+
+
+@app.command()
+def status():
+    """Check status of the running instance."""
+    mm = get_mm()
+    s = mm.status()
+    if s["running"]:
+        pid = s["pid"]
+        healthy = "✓ healthy" if s["healthy"] else "✗ not responding"
+        print(f"Running: PID={pid}, port={s['port']} — {healthy}")
+    else:
+        print(f"Not running (last PID file: {PID_FILE if Path(PID_FILE).exists() else 'N/A'})")
+    print(f"Log: {mm.log_file}")
+
+
+@app.command()
+def create(
+    name: str = typer.Argument(..., help="Profile name"),
+    model: str = typer.Option(..., "--model", "-m", help="HuggingFace repo or local model path"),
+    description: str = typer.Option("", "--description", "-d", help="Description"),
+    cuda: str = typer.Option(None, "--cuda", "-g", help="CUDA devices e.g. '0' or '0,1'"),
+    temp: float = typer.Option(1.0, "--temp", help="Temperature (default: 1.0)"),
+    top_p: float = typer.Option(0.95, "--top-p", help="Top-p (default: 0.95)"),
+    top_k: int = typer.Option(20, "--top-k", help="Top-k (default: 20)"),
+    repeat_penalty: float = typer.Option(1.1, "--repeat-penalty", help="Repeat penalty (default: 1.1)"),
+    flash_attn: bool = typer.Option(True, "--flash-attn/--no-flash-attn", help="Use flash attention"),
+    gpu_layers: str = typer.Option(None, "--n-gpu-layers", help="GPU layers"),
+    tensor_split: str = typer.Option(None, "--tensor-split", help="Tensor split"),
+    ctx_size: int = typer.Option(None, "--ctx-size", "-c", help="Context size"),
+):
+    """Create a new model profile."""
+    mm = get_mm()
+
+    if model.startswith("hf:") or "/" in model:
+        model_clean = model.replace("hf:", "")
+    else:
+        model_clean = model
+
+    cuda_list = [c.strip() for c in cuda.split(",")] if cuda else None
+
+    params: dict = {
+        "--temp": temp,
+        "--top-p": top_p,
+        "--top-k": top_k,
+        "--repeat-penalty": repeat_penalty,
+    }
+    if flash_attn:
+        params["--flash-attn"] = "on"
+    if gpu_layers:
+        params["--n-gpu-layers"] = gpu_layers
+    if tensor_split:
+        params["--tensor-split"] = tensor_split
+    if ctx_size:
+        params["--ctx-size"] = ctx_size
+
+    p = ModelProfile(
+        name=name,
+        model=model_clean,
+        cuda_devices=cuda_list,
+        description=description,
+        params=params,
+    )
+    mm.save_profile(p)
+    mm.generate_shell_script(name)
+    print(f"\nCreated profile: {name}")
+    print(f"  Model: {model_clean}")
+    if cuda_list:
+        print(f"  CUDA: {','.join(cuda_list)}")
+    print(f"\nTo launch: model_manager serve {name}")
+    print(f"Generated: run_{name}.sh")
+
+
+@app.command()
+def generate(
+    profile: str = typer.Argument(..., help="Profile name to generate script from"),
+    output: str = typer.Option(None, "--output", "-o", help="Output path (default: run_<profile>.sh)"),
+):
+    """Generate a bash script from a profile."""
+    mm = get_mm()
+    out = Path(output) if output else None
+    mm.generate_shell_script(profile, out)
+
+
+@app.command()
+def profiles_dir():
+    """Print the profiles directory path."""
+    print(str(PROJECT_ROOT / "config" / "profiles"))
+
+
+# -- Param listing (sub-app) -------------------------------------------------
+
+@param_app.command("list")
+def list_params(
+    category: str = typer.Option(None, "--category", "-c", help="Filter by category"),
+    search: str = typer.Option(None, "--search", "-s", help="Search by keyword"),
+):
+    """List all llama serve parameters."""
+    if category:
+        params = param_registry.in_category(category)
+        print(f"Category: {category} ({len(params)} parameters)")
+        print("-" * 80)
+        for p in params:
+            flags = ", ".join(p.long_flags + p.short_flags)
+            val = f"<{p.arg_type}>" if p.arg_type else ""
+            default = f" (default: {p.default})" if p.default else ""
+            env = f" [env: {p.env_var}]" if p.env_var else ""
+            print(f"  {flags:<45} {val:<20} {default}{env}")
+    elif search:
+        results = [p for p in param_registry.all if search.lower() in p.primary_name.lower() or search.lower() in " ".join(p.long_flags).lower()]
+        print(f"Search '{search}': {len(results)} matches")
+        for p in results:
+            flags = ", ".join(p.long_flags + p.short_flags)
+            print(f"  {p.primary_name:<25} {flags}")
+    else:
+        # List by category
+        for cat in param_registry.categories:
+            params = param_registry.in_category(cat)
+            print(f"\n{cat} ({len(params)} params):")
+            for p in params:
+                flags = ", ".join(p.long_flags[:1] + p.short_flags[:1])
+                val = f" <{p.arg_type}>" if p.arg_type else ""
+                print(f"  {flags:<30}{val}")
+
+
+@param_app.command("info")
+def param_info(
+    name: str = typer.Argument(..., help="Parameter name or flag (e.g. 'ctx-size' or '--ctx-size' or '-c')"),
+):
+    """Get detailed info about a specific parameter. Use '=' or positional.
+
+    For flag-like names: use params info ctx-size  (without the --)
+    or: params info --name=ctx-size
+    """
+    p = param_registry.lookup(name)
+    if p is None:
+        print(f"Unknown parameter: {name}")
+        raise typer.Exit(1)
+    print(f"Primary name: {p.primary_name}")
+    print(f"Short flags:  {p.short_flags}")
+    print(f"Long flags:   {p.long_flags}")
+    print(f"Arg type:     {p.arg_type or 'None (boolean)'}")
+    print(f"Takes value:  {p.takes_value}")
+    print(f"Is boolean:   {p.is_boolean}")
+    print(f"Description:  {p.description}")
+    print(f"Default:      {p.default or 'None'}")
+    print(f"Env var:      {p.env_var or 'None'}")
+    print(f"Category:     {p.category}")
+
+
+app.add_typer(param_app, name="params")
+
+# PID_FILE needs to be accessible in status command
+PID_FILE = str(PROJECT_ROOT / ".llama-server-pid")
+
+
+if __name__ == "__main__":
+    app()

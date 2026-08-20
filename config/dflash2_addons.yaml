@@ -1,0 +1,18 @@
+# DFlash2 addon registry — which base models have a DFlash2 draft model.
+#
+# `match` is a case-insensitive substring of the selected base-model string
+# (repo name or quant tag). First match wins — order entries by specificity.
+# The draft repo must be a GGUF spec-draft companion for the matched model.
+
+addons:
+  - match: "Qwen3.8-27B"
+    draft_repo: "incoai/Qwen3.8-27B-DFlash2-GGUF"
+    draft_quant: "Q4_K_M"
+  - match: "Muse-Glimmer-30B"
+    draft_repo: "z-lab/Muse-Glimmer-30B-DFlash2-GGUF"
+    draft_quant: "Q4_K_M"
+
+# Flags injected into the launch command when DFlash2 is enabled.
+spec_defaults:
+  --spec-type: "draft-dflash"
+  --spec-draft-n-max: "7"

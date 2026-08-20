@@ -1,0 +1,13 @@
+--ctx-size: '262144'
+--flash-attn: 'on'
+--repeat-penalty: '1.1'
+--temp: '1.0'
+--tensor-split: 1,1
+--top-k: '20'
+--top-p: '0.95'
+cuda_devices:
+- '0'
+- '1'
+description: "Qwen3.8 27B Q6_K_XL (unsloth) \u2014 primary local LLM, dual GPU, 256K\
+  \ ctx"
+model: unsloth/Qwen3.8-27B-GGUF:Q6_K_XL

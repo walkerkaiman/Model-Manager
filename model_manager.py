@@ -1,0 +1,820 @@
+"""Model Manager for llama.cpp serve.
+
+Provides profile-based model serving: launch, stop, list, and manage
+llama.cpp serve instances with structured YAML profile configurations.
+
+Architecture:
+    model_manager.py (this file) — core logic
+    model_manager_cli.py — CLI frontend (Typer)
+    llama_params.py — parameter registry (from llama_serve_params.json)
+    config/profiles/<name>.yaml — model profiles
+    config/model_manager.yaml — global settings
+
+Usage:
+    from model_manager import ModelManager
+
+    mm = ModelManager()
+    mm.launch("qwen3.6-27b-single")   # launch from profile
+    mm.stop()                          # stop running instance
+    mm.status()                        # check running state
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import signal
+import subprocess
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional, Any
+
+import yaml
+
+from llama_params import param_registry
+
+
+# -- VRAM estimation ----------------------------------------------------------
+
+# Bits per weight by quantization level (GGUF spec values)
+QUANT_BITS_PER_WEIGHT: dict[str, float] = {
+    "Q2_K": 5.0,
+    "Q3_K_S": 4.5, "Q3_K_M": 4.875, "Q3_K_L": 5.125,
+    "Q4_0": 4.0,
+    "Q4_1": 5.0,
+    "Q4_K_S": 4.5, "Q4_K_M": 5.0,
+    "Q5_0": 5.5,
+    "Q5_1": 6.5,
+    "Q5_K_S": 5.75, "Q5_K_M": 6.25,
+    "Q6_K": 6.5625,
+    "Q8_0": 8.5,
+}
+
+# Additional VRAM per GPU session (KV cache + compute buffers + flash-attn scratch)
+GPU_OVERHEAD_GB = 4.0
+
+# Threshold: models estimated above this VRAM use dual-GPU tensor split
+DUAL_GPU_THRESHOLD_GB: float = 23.0
+
+
+def _find_model_file(model_id: str) -> Optional[Path]:
+    """Find a local GGUF file for *model_id* in the HF cache."""
+    hf_cache = Path.home() / ".cache" / "huggingface" / "hub"
+
+    repo = model_id.split(":")[0] if ":" in model_id else model_id
+    # user/repo → models--user--repo (prefix match)
+    safe_prefix = f"models--{repo.replace('/', '--')}"
+    candidates = [d for d in hf_cache.glob(safe_prefix + "*") if d.is_dir()]
+
+    for repo_dir in candidates:
+        for gguf in sorted(repo_dir.rglob("*.gguf"), key=lambda p: -p.stat().st_size):
+            if "mmproj" in gguf.name.lower() or "mm-proj" in gguf.name.lower():
+                continue
+            if gguf.stat().st_size > 1_000:  # Real file, not a placeholder
+                return gguf
+    return None
+
+
+def estimate_model_vram(model_id: str, ctx_size: int = 8192) -> float:
+    """Estimate VRAM (GB) needed to run *model_id*.
+
+    Uses actual GGUF file size on disk when available; falls back to
+    bits-per-weight heuristic from the model name string.
+    Returns -1 if nothing can be determined.
+    """
+    # --- Real file size (preferred) -----------------------------------------
+    fpath = _find_model_file(model_id)
+    if fpath and fpath.stat().st_size > 1_000:
+        weights_gb = fpath.stat().st_size / (1024 ** 3)
+        return weights_gb + GPU_OVERHEAD_GB
+
+    # --- Fallback: parse name for param count + quant -----------------------
+    quant_match = re.search(r':(Q\d+[_A-Z]*|F16|BF16)', model_id)
+    if not quant_match:
+        quant_match = re.search(r'(Q\d+[_A-Z]*|F16|BF16)(?:\.gguf|$|\b)', model_id, re.IGNORECASE)
+
+    bits_per_weight = 5.0
+    if quant_match:
+        bpw = QUANT_BITS_PER_WEIGHT.get(quant_match.group(1))
+        if bpw is not None:
+            bits_per_weight = bpw
+
+    param_match = re.search(r'(\d+)\s*B', model_id, re.IGNORECASE)
+    if not param_match:
+        return -1
+
+    params_billions = float(param_match.group(1))
+    vram_gb = (params_billions * 1e9 * bits_per_weight / 8.0) / (1024 ** 3)
+    return vram_gb + GPU_OVERHEAD_GB
+
+
+def _query_gpu_vram() -> list[tuple[int, float]]:
+    """Return [(gpu_index, free_vram_gb)] for each available GPU."""
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=index,memory.free", "--format=csv,noheader"],
+            stderr=subprocess.DEVNULL, timeout=10,
+        )
+        result = []
+        for line in out.decode().strip().split("\n"):
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) == 2:
+                idx = int(parts[0])
+                free_mb = float(parts[1].replace("MiB", "").strip())
+                result.append((idx, free_mb / 1024))
+        return result
+    except (subprocess.SubprocessError, FileNotFoundError, ValueError):
+        # Fallback: assume two RTX 3090s with threshold-based free estimate
+        return [(0, DUAL_GPU_THRESHOLD_GB), (1, DUAL_GPU_THRESHOLD_GB)]
+
+
+def auto_assign_gpu(vram_gb: float) -> tuple[list[str], Optional[str]]:
+    """Return (cuda_devices_list, tensor_split_str or None) based on VRAM estimate.
+
+    Checks actual free VRAM per GPU via nvidia-smi. A model fits on a single
+    GPU when its estimated VRAM <= that GPU's *free* memory. Only splits when
+    no single card has enough headroom.
+    """
+    if vram_gb < 0:
+        return ["0"], None
+
+    gpus = _query_gpu_vram()
+    if not gpus:
+        return ["0"], None
+
+    # Find the GPU with the most free memory
+    best_idx, best_free = max(gpus, key=lambda g: g[1])
+    if vram_gb <= best_free:
+        return [str(best_idx)], None
+
+    # Doesn't fit on one card — try dual-GPU split
+    available = sorted([str(g[0]) for g in gpus if g[1] > 2], key=lambda i: int(i))[:2]
+    if len(available) >= 2:
+        return available, "1,1"
+
+    # Fallback to GPU 0 only (let llama handle it)
+    return [str(best_idx)], None
+
+
+# -- KV cache offload strategy ----------------------------------------------
+# Flags that control KV-cache offloading to host RAM. Handled out-of-band in
+# to_command (emitted as bare flags) because this llama build rejects the
+# registry's boolean value form ('--kv-offload false').
+KV_OFFLOAD_FLAGS = {"--kv-offload", "--no-kv-offload", "-kvo", "-nkvo"}
+
+
+def _kv_truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "on", "yes")
+    return bool(value)
+
+
+def _explicit_kv_offload(params: dict) -> Optional[bool]:
+    """Return KV-offload intent from explicit user flags, or None if absent."""
+    for flag, value in params.items():
+        if flag in ("--no-kv-offload", "-nkvo"):
+            return False
+        if flag in ("--kv-offload", "-kvo"):
+            return _kv_truthy(value)
+    return None
+
+
+# -- DFlash2 spec-draft addons ------------------------------------------------
+
+def load_dflash_addons(config_dir: Optional[Path] = None) -> dict[str, Any]:
+    """Load the DFlash2 addon registry from config/dflash2_addons.yaml.
+
+    Returns a dict with keys 'addons' (list of {match, draft_repo, draft_quant})
+    and 'spec_defaults' (dict of flags to inject). Missing file → empty structure.
+    """
+    path = Path(config_dir or CONFIG_DIR) / "dflash2_addons.yaml"
+    if not path.exists():
+        return {"addons": [], "spec_defaults": {}}
+    with open(path, encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    return {
+        "addons": list(data.get("addons") or []),
+        "spec_defaults": dict(data.get("spec_defaults") or {}),
+    }
+
+
+def find_dflash_addon(model_id: str, config_dir: Optional[Path] = None) -> Optional[dict[str, Any]]:
+    """Find the DFlash2 draft addon registered for *model_id* (if any).
+
+    The manager is aware of which base models have a DFlash2 companion in the
+    HF cache — this is that lookup. *model_id* may be an 'owner/repo[:quant]'
+    string, a bare repo name, or a local .gguf path; matching is a case-
+    insensitive substring test against each registry entry's `match` pattern,
+    first match wins (registry order = specificity).
+
+    Returns the addon dict ({match, draft_repo, draft_quant, draft_hf}) or None.
+    """
+    if not model_id:
+        return None
+    needle = Path(model_id).name  # strip dir path → file name keeps quant + base name
+    haystack = f"{model_id} {needle}"
+    for entry in load_dflash_addons(config_dir)["addons"]:
+        match_pat = (entry.get("match") or "").strip()
+        if match_pat and match_pat.lower() in haystack.lower():
+            addon = dict(entry)
+            addon["draft_hf"] = f"{addon['draft_repo']}:{addon.get('draft_quant', '')}" if addon.get("draft_quant") else addon["draft_repo"]
+            return addon
+    return None
+
+
+def dflash_spec_params(config_dir: Optional[Path] = None) -> dict[str, str]:
+    """Default spec flags injected when DFlash2 is enabled (from the registry)."""
+    return dict(load_dflash_addons(config_dir)["spec_defaults"])
+
+
+# -- Constants ----------------------------------------------------------------
+
+PROJECT_ROOT = Path(__file__).parent
+CONFIG_DIR = PROJECT_ROOT / "config"
+PROFILES_DIR = CONFIG_DIR / "profiles"
+GLOBAL_CONFIG_PATH = CONFIG_DIR / "model_manager.yaml"
+PID_FILE = PROJECT_ROOT / ".llama-server-pid"
+LOG_FILE = PROJECT_ROOT / ".llama-server.log"
+
+
+# -- Default config -----------------------------------------------------------
+
+DEFAULT_GLOBAL_CONFIG: dict[str, Any] = {
+    "llama_bin": "/home/linuxbrew/.linuxbrew/bin/llama",
+    # Standalone llama-server from the local DFlash2 build. Anything using the
+    # Qwen3.8 DFlash2 spec-draft addon MUST run under this binary (it is
+    # invoked directly, with NO 'serve' subcommand, unlike the system llama).
+    "dflash2_bin": "/home/kaiman/Documents/Llama.cpp/llama.cpp/build/bin/llama-server",
+    "host": "127.0.0.1",
+    "port": 8080,
+    "hf_cache_dir": str(Path.home() / ".cache" / "huggingface"),
+}
+
+
+# -- Data classes -------------------------------------------------------------
+
+@dataclass
+class ModelProfile:
+    """A model launch profile — maps to a llama serve invocation."""
+    name: str
+    model: str = ""
+    cuda_devices: Optional[list[str]] = None
+    port: Optional[int] = None
+    host: Optional[str] = None
+    params: dict[str, Any] = field(default_factory=dict)
+    description: str = ""
+    dflash2: bool = False  # enable DFlash2 spec-draft addon if one exists for this model
+    kv_offload: Optional[bool] = None  # None = auto (single→spill, dual→pin)
+
+    @classmethod
+    def from_dict(cls, name: str, data: dict) -> "ModelProfile":
+        """Create a profile from a YAML dict (with optional 'model'/'params' keys)."""
+        # Support both flat key=value format and structured format
+        raw = dict(data)  # copy
+
+        # Extract known fields
+        model = raw.pop("model", raw.pop("hf_repo", ""))
+        cuda_devices = raw.pop("cuda_devices", None)
+        if cuda_devices is None:
+            cuda = raw.pop("cuda", None)
+            if cuda is not None:
+                cuda_devices = [cuda] if isinstance(cuda, str) else list(cuda)
+        port = raw.pop("port", None)
+        host = raw.pop("host", None)
+        description = raw.pop("description", "")
+        dflash2 = bool(raw.pop("dflash2", False))
+        kv_offload_raw = raw.pop("kv_offload", None)
+        kv_offload = None if kv_offload_raw is None else bool(kv_offload_raw)
+
+        # Remaining keys are llama serve parameters
+        params: dict[str, Any] = {}
+        for k, v in raw.items():
+            if v is not None:
+                params[k] = v
+
+        return cls(
+            name=name,
+            model=model,
+            cuda_devices=cuda_devices,
+            port=port,
+            host=host,
+            params=params,
+            description=description,
+            dflash2=dflash2,
+            kv_offload=kv_offload,
+        )
+
+    def to_dict(self) -> dict:
+        """Serialize to a dict for YAML output."""
+        data: dict[str, Any] = {
+            "model": self.model,
+            "description": self.description,
+        }
+        if self.dflash2:
+            data["dflash2"] = True
+        if self.kv_offload is not None:
+            data["kv_offload"] = self.kv_offload
+        if self.cuda_devices:
+            data["cuda_devices"] = self.cuda_devices
+        if self.host:
+            data["host"] = self.host
+        if self.port:
+            data["port"] = self.port
+        # Merge params
+        data.update(self.params)
+        return data
+
+    def to_command(
+        self,
+        llama_bin: str,
+        default_host: str,
+        default_port: int,
+        dflash2_bin: Optional[str] = None,
+    ) -> tuple[list[str], dict[str, str]]:
+        """Build the llama serve command + env vars from this profile.
+
+        Binary routing: anything using the DFlash2 spec-draft addon MUST run
+        under the standalone DFlash2 build binary (invoked directly, with NO
+        'serve' subcommand). Every other model runs under the system llama
+        binary with the 'serve' subcommand.
+
+        Returns: (cmd_list, env_dict)
+        """
+        # Choose binary + whether the 'serve' subcommand is required.
+        use_dflash = self.dflash2 and bool(find_dflash_addon(self.model))
+        if use_dflash and dflash2_bin:
+            cmd = [dflash2_bin]  # standalone llama-server — no 'serve'
+        else:
+            cmd = [llama_bin, "serve"]
+
+        # Add model via -hf (HuggingFace) or -m (local file)
+        model = self.model
+        if model.startswith("hf:") or "/" in model and ":" in model:
+            # HF repo format: "repo:filename"
+            cmd.extend(["-hf", model])
+        else:
+            cmd.extend(["-hf", model])
+
+        # Host and port (use profile value or defaults)
+        host = self.host or default_host
+        port = self.port or default_port
+        cmd.extend(["--host", str(host)])
+        cmd.extend(["--port", str(port)])
+
+        # DFlash2 spec-draft addon — append --spec-type/--spec-draft-n-max/
+        # --spec-draft-hf when enabled and a draft repo is registered for this model.
+        # Explicit params (profile or user-set) win over the registry defaults.
+        if self.dflash2:
+            addon = find_dflash_addon(self.model)
+            if addon:
+                inject = dict(dflash_spec_params())
+                inject["--spec-draft-hf"] = addon["draft_hf"]
+                for flag, value in inject.items():
+                    if flag not in self.params:
+                        cmd.extend([flag, str(value)])
+
+        # Add all params (validated through the registry)
+        # --- KV cache offload strategy -------------------------------------
+        # Emitted as a BARE flag. The registry boolean path would emit
+        # '--kv-offload false', which this llama build rejects, so KV is
+        # handled out-of-band. single GPU → spill to RAM; dual GPU → pin.
+        kv = self.kv_offload
+        if kv is None:
+            kv = _explicit_kv_offload(self.params)
+        if kv is None:
+            kv = len(self.cuda_devices or []) <= 1
+        cmd.append("--no-kv-offload" if not kv else "--kv-offload")
+
+        for flag, value in self.params.items():
+            if flag in KV_OFFLOAD_FLAGS:
+                continue  # already emitted above as a bare flag
+            param = param_registry.lookup(flag)
+            if param is None:
+                # Unknown flag — pass through anyway (llama may support it)
+                if isinstance(value, bool):
+                    if value:
+                        cmd.append(flag)
+                else:
+                    cmd.extend([flag, str(value)])
+            elif param.takes_value:
+                cmd.extend([flag, str(value)])
+            elif param.is_boolean:
+                if isinstance(value, bool):
+                    cmd.extend([flag, "true" if value else "false"])
+                elif isinstance(value, str):
+                    cmd.extend([flag, value])
+                elif value:
+                    cmd.append(flag)
+
+        # Build env vars
+        env = os.environ.copy()
+        if self.cuda_devices:
+            env["CUDA_VISIBLE_DEVICES"] = ",".join(self.cuda_devices)
+
+        return cmd, env
+
+    def to_shell_script(
+        self,
+        llama_bin: str,
+        default_host: str,
+        default_port: int,
+        dflash2_bin: Optional[str] = None,
+    ) -> str:
+        """Render this profile as a bash script (backwards compat with existing .sh scripts)."""
+        cmd, env = self.to_command(llama_bin, default_host, default_port, dflash2_bin)
+
+        lines = [
+            "#!/usr/bin/env bash",
+            "",
+        ]
+
+        # Env vars
+        for k, v in sorted(env.items()):
+            if k == "CUDA_VISIBLE_DEVICES":
+                lines.append(f'export {k}="{v}"')
+
+        # Command (group flag+value pairs on same line)
+        cmd_parts = []
+        i = 0
+        while i < len(cmd):
+            token = cmd[i]
+            # Check if this is a flag that takes a value (next token is its value)
+            if token.startswith('-') and i + 1 < len(cmd):
+                # Look ahead — if next token doesn't start with '-', it's a value
+                if not cmd[i + 1].startswith('-'):
+                    cmd_parts.append(f"{token} {cmd[i + 1]}")
+                    i += 2
+                    continue
+            cmd_parts.append(token)
+            i += 1
+
+        cmd_str = f"{cmd[0]} \\\n  " + " \\\n  ".join(cmd_parts[1:])
+        lines.append(cmd_str)
+
+        script = "\n".join(lines) + "\n"
+        return script
+
+
+# -- Core manager -------------------------------------------------------------
+
+class ModelManager:
+    """Manages llama.cpp serve instances via profiles.
+
+    Handles:
+    - Profile loading/saving (YAML)
+    - Launching/stopping llama serve
+    - Checking running status
+    - Generating shell scripts from profiles (backwards compat)
+    """
+
+    def __init__(self, config_dir: Optional[Path] = None):
+        self.config_dir = config_dir or CONFIG_DIR
+        self.profiles_dir = self.config_dir / "profiles"
+        self.global_config_path = self.config_dir / "model_manager.yaml"
+        self.pid_file = PID_FILE
+        self.log_file = LOG_FILE
+
+        # Load global config
+        self._config = self._load_global_config()
+
+    def _load_global_config(self) -> dict[str, Any]:
+        """Load or create the global config file."""
+        if self.global_config_path.exists():
+            with open(self.global_config_path, encoding="utf-8") as f:
+                data = yaml.safe_load(f) or {}
+                return {**DEFAULT_GLOBAL_CONFIG, **data}
+        return dict(DEFAULT_GLOBAL_CONFIG)
+
+    def _save_global_config(self, config: dict[str, Any]) -> None:
+        """Save global config to disk."""
+        self.global_config_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.global_config_path, "w", encoding="utf-8") as f:
+            yaml.dump(config, f, default_flow_style=False, sort_keys=True)
+
+    # -- Profile management ---------------------------------------------------
+
+    def list_profiles(self) -> list[str]:
+        """List all available profile names (sorted)."""
+        if not self.profiles_dir.exists():
+            return []
+        profiles = []
+        for f in self.profiles_dir.glob("*.yaml"):
+            name = f.stem
+            if not name.startswith("."):
+                profiles.append(name)
+        return sorted(profiles)
+
+    def load_profile(self, name: str) -> ModelProfile:
+        """Load a profile by name from the profiles directory."""
+        path = self.profiles_dir / f"{name}.yaml"
+        if not path.exists():
+            raise FileNotFoundError(f"Profile not found: {name}")
+        with open(path, encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        return ModelProfile.from_dict(name, data)
+
+    def save_profile(self, profile: ModelProfile) -> None:
+        """Save a profile to the profiles directory."""
+        self.profiles_dir.mkdir(parents=True, exist_ok=True)
+        path = self.profiles_dir / f"{profile.name}.yaml"
+        with open(path, "w", encoding="utf-8") as f:
+            yaml.dump(profile.to_dict(), f, default_flow_style=False, sort_keys=True)
+
+    def delete_profile(self, name: str) -> None:
+        """Delete a profile by name."""
+        path = self.profiles_dir / f"{name}.yaml"
+        if path.exists():
+            path.unlink()
+
+    # -- Serve management -----------------------------------------------------
+
+    @property
+    def llama_bin(self) -> str:
+        return self._config.get("llama_bin", DEFAULT_GLOBAL_CONFIG["llama_bin"])
+
+    @property
+    def dflash2_bin(self) -> str:
+        """Standalone llama-server from the local DFlash2 build (spec-draft addon)."""
+        return self._config.get("dflash2_bin", DEFAULT_GLOBAL_CONFIG["dflash2_bin"])
+
+    @property
+    def host(self) -> str:
+        return self._config.get("host", DEFAULT_GLOBAL_CONFIG["host"])
+
+    @property
+    def port(self) -> int:
+        return self._config.get("port", DEFAULT_GLOBAL_CONFIG["port"])
+
+    def _read_pid(self) -> Optional[int]:
+        """Read the PID from the PID file."""
+        if not self.pid_file.exists():
+            return None
+        try:
+            return int(self.pid_file.read_text().strip())
+        except (ValueError, IOError):
+            return None
+
+    def _write_pid(self, pid: int) -> None:
+        """Write the PID to the PID file."""
+        self.pid_file.write_text(str(pid))
+
+    def _clear_pid(self) -> None:
+        """Remove the PID file."""
+        if self.pid_file.exists():
+            self.pid_file.unlink()
+
+    def is_running(self) -> bool:
+        """Check if a llama serve instance is currently running."""
+        pid = self._read_pid()
+        if pid is None:
+            return False
+        try:
+            os.kill(pid, 0)  # signal 0 = check if process exists
+            return True
+        except (ProcessLookupError, PermissionError):
+            return False
+
+    def status(self) -> dict:
+        """Get the current status of the running instance.
+
+        Returns:
+            Dict with keys: running, pid, port, healthy, profile
+        """
+        pid = self._read_pid()
+        running = False
+        healthy = False
+
+        if pid is not None:
+            try:
+                os.kill(pid, 0)
+                running = True
+            except (ProcessLookupError, PermissionError):
+                running = False
+
+            # Check if port responds
+            if running:
+                healthy = self._check_port_responds()
+
+        return {
+            "running": running,
+            "pid": pid if running else None,
+            "port": self.port,
+            "healthy": healthy,
+        }
+
+    def _check_port_responds(self, timeout: float = 2.0) -> bool:
+        """Check if the server port is responding to HTTP requests."""
+        import urllib.request
+        url = f"http://{self.host}:{self.port}/health"
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as resp:
+                return resp.status == 200
+        except Exception:
+            # /health might not exist, try /v1/models
+            try:
+                url = f"http://{self.host}:{self.port}/v1/models"
+                with urllib.request.urlopen(url, timeout=timeout) as resp:
+                    return resp.status == 200
+            except Exception:
+                return False
+
+    def launch(
+        self,
+        profile_name: Optional[str] = None,
+        model: Optional[str] = None,
+        extra_params: Optional[dict[str, Any]] = None,
+        dflash2: bool = False,
+        background: bool = True,
+    ) -> Optional[subprocess.Popen]:
+        """Launch a llama serve instance.
+
+        GPU assignment is automatic based on estimated VRAM:
+          <23 GB → single GPU 0 (no tensor split)
+          ≥23 GB → dual GPU with --tensor-split 1,1
+        """
+        if self.is_running():
+            pid = self._read_pid()
+            print(f"llama serve is already running (PID: {pid})")
+            return None
+
+        # Build profile
+        if profile_name:
+            profile = self.load_profile(profile_name)
+        elif model:
+            profile = ModelProfile(
+                name="inline",
+                model=model,
+                params=extra_params or {},
+            )
+        else:
+            raise ValueError("Either profile_name or model must be specified")
+
+        # Apply extra params
+        if extra_params:
+            profile.params.update(extra_params)
+
+        # DFlash2 addon — enable when requested via API/CLI or saved on the profile
+        if dflash2:
+            profile.dflash2 = True
+
+        # Auto GPU assignment based on model VRAM estimate
+        ctx_size = int(profile.params.get("--ctx-size", profile.params.get("--n-gpu-layers") or 8192))
+        vram_gb = estimate_model_vram(profile.model, ctx_size=ctx_size)
+        cuda_list, tensor_split = auto_assign_gpu(vram_gb)
+        profile.cuda_devices = cuda_list
+
+        # Enforce: strip --tensor-split if single GPU, add it if dual
+        if tensor_split is None:
+            profile.params.pop("--tensor-split", None)
+        else:
+            profile.params["--tensor-split"] = tensor_split
+
+        # KV cache strategy: single-GPU models may spill KV into host RAM;
+        # dual-GPU (tensor-split) models keep the KV cache pinned to the GPUs.
+        # An explicit user KV flag wins over the auto decision.
+        profile.kv_offload = _explicit_kv_offload(profile.params)
+        if profile.kv_offload is None:
+            profile.kv_offload = False if tensor_split else True
+
+        if vram_gb > 0:
+            print(f"  Estimated VRAM: {vram_gb:.1f} GB → GPU{'s' if len(cuda_list) > 1 else ''}: {','.join(cuda_list)}")
+        print(f"  KV cache: {'pinned to GPU(s)' if not profile.kv_offload else 'may spill to RAM'}")
+
+        if profile.dflash2 and find_dflash_addon(profile.model):
+            print("  DFlash2 spec-draft addon: enabled")
+        elif dflash2 or profile.dflash2:
+            print("  DFlash2 requested but no draft repo registered for this model — launching without spec flags.")
+
+        # Build command
+        cmd, env = profile.to_command(
+            self.llama_bin, self.host, self.port, self.dflash2_bin
+        )
+
+        if not background:
+            # Foreground — run directly
+            os.execvpe(cmd[0], cmd, env)
+            return None  # not reached
+
+        # Background — spawn and write PID
+        log_f = open(self.log_file, "w", encoding="utf-8")
+        proc = subprocess.Popen(
+            cmd,
+            env=env,
+            stdout=log_f,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,  # detach from parent
+        )
+
+        self._write_pid(proc.pid)
+        print(f"llama serve launched (PID: {proc.pid})")
+        print(f"  Model: {profile.model}")
+        print(f"  Host:  {self.host}")
+        print(f"  Port:  {self.port}")
+        if profile.cuda_devices:
+            print(f"  CUDA:  {','.join(profile.cuda_devices)}")
+        print(f"  Log:   {self.log_file}")
+        return proc
+
+    def stop(self, force: bool = False) -> bool:
+        """Stop the running llama serve instance.
+
+        Args:
+            force: If True, send SIGKILL immediately. Otherwise try SIGTERM first.
+
+        Returns:
+            True if a process was stopped, False if nothing was running.
+        """
+        pid = self._read_pid()
+        if pid is None:
+            print("No running instance found (PID file missing).")
+            return False
+
+        if not self.is_running():
+            print(f"Process {pid} not running. Cleaning up PID file.")
+            self._clear_pid()
+            return False
+
+        if force:
+            os.kill(pid, signal.SIGKILL)
+            print(f"Sent SIGKILL to PID {pid}")
+        else:
+            os.kill(pid, signal.SIGTERM)
+            print(f"Sent SIGTERM to PID {pid}")
+            # Wait a bit for graceful shutdown
+            for _ in range(10):
+                time.sleep(0.5)
+                try:
+                    os.kill(pid, 0)
+                except (ProcessLookupError, PermissionError):
+                    break
+            else:
+                # Still running — force kill
+                os.kill(pid, signal.SIGKILL)
+                print(f"Process {pid} did not exit, sent SIGKILL")
+
+        self._clear_pid()
+        print("Stopped.")
+        return True
+
+    def restart(
+        self,
+        profile_name: Optional[str] = None,
+        model: Optional[str] = None,
+        extra_params: Optional[dict[str, Any]] = None,
+    ) -> Optional[subprocess.Popen]:
+        """Restart the running instance."""
+        self.stop(force=True)
+        time.sleep(1)
+        return self.launch(
+            profile_name=profile_name,
+            model=model,
+            extra_params=extra_params,
+        )
+
+    # -- Shell script generation ------------------------------------------------
+
+    def generate_shell_script(
+        self,
+        profile_name: str,
+        output_path: Optional[Path] = None,
+    ) -> Path:
+        """Generate a per-model launch script from a profile.
+
+        Each model gets one canonical script (its fixed launch recipe), so the
+        same model always comes up the same way. Binary routing is applied:
+        DFlash2 profiles render against the standalone DFlash2 build binary.
+
+        Args:
+            profile_name: Profile to generate from
+            output_path: Where to write the script (defaults to scripts/<name>.sh)
+
+        Returns:
+            Path to the generated script
+        """
+        profile = self.load_profile(profile_name)
+        script = profile.to_shell_script(
+            self.llama_bin, self.host, self.port, self.dflash2_bin
+        )
+
+        if output_path is None:
+            scripts_dir = PROJECT_ROOT / "scripts"
+            scripts_dir.mkdir(parents=True, exist_ok=True)
+            output_path = scripts_dir / f"{profile_name}.sh"
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(script)
+        output_path.chmod(0o755)
+        print(f"Generated script: {output_path}")
+        return output_path
+
+    # -- Config helpers --------------------------------------------------------
+
+    def update_global_config(self, **kwargs: Any) -> None:
+        """Update global config settings."""
+        self._config.update(kwargs)
+        self._save_global_config(self._config)
+        print("Config updated.")

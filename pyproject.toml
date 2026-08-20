@@ -1,0 +1,18 @@
+[project]
+name = "llama-model-manager"
+version = "0.1.0"
+description = "Model Manager for llama.cpp serve — profile-based model launching, per-model launch scripts, and a web UI"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "typer>=0.12.0",
+    "pyyaml>=6.0",
+    "fastapi>=0.110.0",
+    "uvicorn>=0.29.0",
+    "pydantic>=2.6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "rich>=13.0",
+]
