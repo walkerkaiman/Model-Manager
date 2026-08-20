@@ -26,6 +26,7 @@ import yaml
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+import uvicorn
 from pydantic import BaseModel
 
 from model_manager import (
@@ -739,6 +740,14 @@ init();
 """
 
 
+def resolve_port() -> int:
+    """Server port from MODEL_MANAGER_PORT, defaulting to 8081."""
+    return int(os.environ.get("MODEL_MANAGER_PORT", "8081"))
+
+
+def main() -> None:
+    uvicorn.run(app, host="0.0.0.0", port=resolve_port())
+
+
 if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8081)
+    main()
