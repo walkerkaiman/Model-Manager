@@ -129,6 +129,42 @@ def _query_gpu_vram() -> list[tuple[int, float]]:
         return [(0, DUAL_GPU_THRESHOLD_GB), (1, DUAL_GPU_THRESHOLD_GB)]
 
 
+def query_gpus() -> list[dict]:
+    """Return live per-GPU stats from nvidia-smi.
+
+    Each entry: {index, name, total_gb, free_gb, util_pct, temp_c}.
+    Returns [] when nvidia-smi is unavailable (headless / no driver) so the
+    dashboard can render a degraded state instead of crashing.
+    """
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi",
+             "--query-gpu=index,name,memory.total,memory.free,utilization.gpu,temperature.gpu",
+             "--format=csv,noheader"],
+            stderr=subprocess.DEVNULL, timeout=10,
+        )
+    except (subprocess.SubprocessError, FileNotFoundError, ValueError):
+        return []
+
+    gpus = []
+    for line in out.decode().strip().split("\n"):
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) != 6:
+            continue
+        try:
+            gpus.append({
+                "index": int(parts[0]),
+                "name": parts[1],
+                "total_gb": float(parts[2].replace(" MiB", "")) / 1024,
+                "free_gb": float(parts[3].replace(" MiB", "")) / 1024,
+                "util_pct": int(parts[4].replace(" %", "")),
+                "temp_c": int(parts[5].replace(" °C", "")),
+            })
+        except ValueError:
+            continue
+    return gpus
+
+
 def auto_assign_gpu(vram_gb: float) -> tuple[list[str], Optional[str]]:
     """Return (cuda_devices_list, tensor_split_str or None) based on VRAM estimate.
 

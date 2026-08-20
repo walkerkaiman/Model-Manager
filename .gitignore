@@ -11,5 +11,11 @@ __pycache__/
 .llama-server-pid
 .llama-server.log
 
+# JS tooling
+node_modules/
+
+# Playwright MCP scratch (snapshots, console logs)
+.playwright-mcp/
+
 # OS
 .DS_Store

@@ -10,7 +10,11 @@ single source of truth (its profile).
 ```
 model_manager.py          core: profiles, VRAM estimate, GPU+KV strategy, launch/stop
 model_manager_cli.py      Typer CLI (mm / model_manager)
-model_manager_server.py   FastAPI web UI (embedded single page)
+model_manager_server.py   FastAPI web UI (serves the dashboard + JSON API)
+static/
+  index.html              dashboard markup (dark analytics layout)
+  styles.css              design tokens + responsive layout (dark + light themes)
+  app.js                  vanilla JS: polling, KPIs, GPU cards, VRAM chart, launch card
 llama_params.py           typed registry over llama_serve_params.json (255 params)
 llama_serve_params.json   generated param metadata (see parse_llama_help.py)
 parse_llama_help.py       regenerates llama_serve_params.json from `llama serve --help`
@@ -64,6 +68,33 @@ mm stop                      # stop it
 
 # Per-model scripts (deterministic, one per cached model)
 ./scripts/qwen3.8-27b-dflash2.sh
+```
+
+## Web dashboard
+
+The FastAPI server serves a dark analytics dashboard (`static/`) plus the JSON
+API. Layout: profile sidebar → KPI row (profiles / total VRAM / VRAM in use /
+server) → live free-VRAM chart (one line per GPU) → server card (status,
+launch inputs, command preview) → per-GPU cards (VRAM/util/temp meters) →
+filterable profile table.
+
+Endpoints used by the dashboard:
+
+- `GET /api/gpus` — live `nvidia-smi` stats **plus** server-side free-VRAM
+  history (appended on every poll, capped), which feeds the chart
+- `GET /api/status`, `GET /api/profiles`, `GET /api/categories`
+- `POST /api/launch`, `POST /api/stop`
+
+The page polls `/api/gpus` + `/api/status` every 5 s. Dark/light theme toggle
+is persisted in `localStorage`; on narrow screens the sidebar becomes a
+hamburger-driven overlay.
+
+## Tests
+
+```
+uv pip install --python .venv/bin/python httpx pytest   # once
+.venv/bin/python -m pytest tests/ -q                    # backend: /api/gpus, static serving
+npm test                                                # frontend: vitest + jsdom (static/app.js)
 ```
 
 ## Regenerating the param registry

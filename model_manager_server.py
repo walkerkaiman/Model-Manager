@@ -33,11 +33,22 @@ from model_manager import (
     ModelProfile,
     PROJECT_ROOT,
     find_dflash_addon,
+    query_gpus,
 )
 from llama_params import param_registry
 
 app = FastAPI(title="Model Manager")
 mm = ModelManager()
+
+# -- Static dashboard assets --------------------------------------------------
+
+STATIC_DIR = PROJECT_ROOT / "static"
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+# Server-side GPU history (free GB per card) — lets the dashboard chart VRAM
+# over time without the browser keeping state across reloads.
+HISTORY_CAP = 720  # at 5s polling ≈ 1 hour of samples
+GPU_HISTORY: list[dict] = []
 
 # Pre-render the params JSON for the frontend to consume
 PARAMS_JSON = json.dumps({
@@ -85,7 +96,20 @@ class CreateProfileRequest(BaseModel):
 
 @app.get("/", response_class=HTMLResponse)
 async def index():
-    return HTMLResponse(HTML_PAGE)
+    return HTMLResponse((STATIC_DIR / "index.html").read_text())
+
+
+@app.get("/api/gpus")
+async def get_gpus():
+    """Live GPU stats + server-side free-VRAM history for the dashboard."""
+    gpus = query_gpus()
+    if gpus:
+        GPU_HISTORY.append({
+            "ts": time.time(),
+            "free_gb": [round(g["free_gb"], 2) for g in sorted(gpus, key=lambda g: g["index"])],
+        })
+        del GPU_HISTORY[:-HISTORY_CAP]
+    return {"gpus": gpus, "history": GPU_HISTORY}
 
 
 @app.get("/api/categories")
