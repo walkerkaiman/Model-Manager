@@ -14,13 +14,14 @@ Usage:
     from model_manager import ModelManager
 
     mm = ModelManager()
-    mm.launch("qwen3.6-27b-single")   # launch from profile
+    mm.launch("dagger-27b-q6")   # launch from profile
     mm.stop()                          # stop running instance
     mm.status()                        # check running state
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import signal
@@ -117,9 +118,9 @@ def estimate_model_vram(model_id: str, ctx_size: int = 8192) -> float:
         return weights_gb + kv_gb + GPU_OVERHEAD_GB
 
     # --- Fallback: parse name for param count + quant -----------------------
-    quant_match = re.search(r':(Q\d+[_A-Z]*|F16|BF16)', model_id)
+    quant_match = re.search(r':(Q\d+[A-Z0-9_]*|F16|BF16)', model_id)
     if not quant_match:
-        quant_match = re.search(r'(Q\d+[_A-Z]*|F16|BF16)(?:\.gguf|$|\b)', model_id, re.IGNORECASE)
+        quant_match = re.search(r'(Q\d+[A-Z0-9_]*|F16|BF16)(?:\.gguf|$|\b)', model_id, re.IGNORECASE)
 
     bits_per_weight = 5.0
     if quant_match:
@@ -246,17 +247,19 @@ def _explicit_kv_offload(params: dict) -> Optional[bool]:
 def load_dflash_addons(config_dir: Optional[Path] = None) -> dict[str, Any]:
     """Load the DFlash2 addon registry from config/dflash2_addons.yaml.
 
-    Returns a dict with keys 'addons' (list of {match, draft_repo, draft_quant})
-    and 'spec_defaults' (dict of flags to inject). Missing file → empty structure.
+    Returns a dict with keys 'addons' (list of {match, draft_repo, draft_quant}),
+    'spec_defaults' (dict of flags to inject) and 'spec_env' (dict of env vars
+    to export into the launch process). Missing file → empty structure.
     """
     path = Path(config_dir or CONFIG_DIR) / "dflash2_addons.yaml"
     if not path.exists():
-        return {"addons": [], "spec_defaults": {}}
+        return {"addons": [], "spec_defaults": {}, "spec_env": {}}
     with open(path, encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
     return {
         "addons": list(data.get("addons") or []),
         "spec_defaults": dict(data.get("spec_defaults") or {}),
+        "spec_env": {str(k): str(v) for k, v in (data.get("spec_env") or {}).items()},
     }
 
 
@@ -289,6 +292,11 @@ def dflash_spec_params(config_dir: Optional[Path] = None) -> dict[str, str]:
     return dict(load_dflash_addons(config_dir)["spec_defaults"])
 
 
+def dflash_spec_env(config_dir: Optional[Path] = None) -> dict[str, str]:
+    """Env vars exported into the launch process when DFlash2 is enabled."""
+    return dict(load_dflash_addons(config_dir)["spec_env"])
+
+
 # -- Constants ----------------------------------------------------------------
 
 PROJECT_ROOT = Path(__file__).parent
@@ -296,6 +304,7 @@ CONFIG_DIR = PROJECT_ROOT / "config"
 PROFILES_DIR = CONFIG_DIR / "profiles"
 GLOBAL_CONFIG_PATH = CONFIG_DIR / "model_manager.yaml"
 PID_FILE = PROJECT_ROOT / ".llama-server-pid"
+STATE_FILE = PROJECT_ROOT / ".llama-server-state.json"
 LOG_FILE = PROJECT_ROOT / ".llama-server.log"
 
 
@@ -327,6 +336,10 @@ class ModelProfile:
     description: str = ""
     dflash2: bool = False  # enable DFlash2 spec-draft addon if one exists for this model
     kv_offload: Optional[bool] = None  # None = auto (single→spill, dual→pin)
+    # Task modes: {task_name: {flag: value}}. Each task maps raw llama.cpp
+    # flags that merge on top of the base params at launch time. The profile
+    # stays reasoning-agnostic — reasoning flags live only in task maps.
+    tasks: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, name: str, data: dict) -> "ModelProfile":
@@ -347,6 +360,15 @@ class ModelProfile:
         dflash2 = bool(raw.pop("dflash2", False))
         kv_offload_raw = raw.pop("kv_offload", None)
         kv_offload = None if kv_offload_raw is None else bool(kv_offload_raw)
+        # Task modes — {name: {raw_flag: value}}. Keys keep their raw form
+        # (e.g. '--temp', '--reasoning-effort'); no whitelist.
+        raw_tasks = raw.pop("tasks", None) or {}
+        tasks: dict[str, dict[str, Any]] = {}
+        if isinstance(raw_tasks, dict):
+            for tname, tparams in raw_tasks.items():
+                if not isinstance(tparams, dict):
+                    continue  # malformed task map — skip, base params govern
+                tasks[str(tname)] = {str(k): v for k, v in tparams.items() if v is not None}
 
         # Remaining keys are llama serve parameters
         params: dict[str, Any] = {}
@@ -364,7 +386,27 @@ class ModelProfile:
             description=description,
             dflash2=dflash2,
             kv_offload=kv_offload,
+            tasks=tasks,
         )
+
+    def task_params(self, task: Optional[str]) -> dict[str, Any]:
+        """Return the merged params for *task* (task map on top of base).
+
+        task=None → base params only (profiles without a tasks: section).
+        Raises ValueError if the profile has tasks but *task* is missing,
+        or *task* is not one of the declared task names.
+        """
+        if not self.tasks:
+            if task:
+                raise ValueError(f"Profile '{self.name}' has no tasks — nothing to select from")
+            return dict(self.params)
+        if not task:
+            raise ValueError(f"Profile '{self.name}' has tasks {sorted(self.tasks)} — one must be selected")
+        if task not in self.tasks:
+            raise ValueError(f"Unknown task '{task}' for profile '{self.name}' — available: {sorted(self.tasks)}")
+        merged = dict(self.params)
+        merged.update(self.tasks[task])
+        return merged
 
     def to_dict(self) -> dict:
         """Serialize to a dict for YAML output."""
@@ -382,6 +424,8 @@ class ModelProfile:
             data["host"] = self.host
         if self.port:
             data["port"] = self.port
+        if self.tasks:
+            data["tasks"] = self.tasks
         # Merge params
         data.update(self.params)
         return data
@@ -424,11 +468,12 @@ class ModelProfile:
         cmd.extend(["--port", str(port)])
 
         # DFlash2 spec-draft addon — append --spec-type/--spec-draft-n-max/
-        # --spec-draft-hf when enabled and a draft repo is registered for this model.
+        # -ngld/--spec-draft-device/--spec-draft-hf when the addon engages
+        # (profile enables it AND a draft repo is registered for this model).
         # Explicit params (profile or user-set) win over the registry defaults.
-        if self.dflash2:
+        if use_dflash:
             addon = find_dflash_addon(self.model)
-            if addon:
+            if addon is not None:
                 inject = dict(dflash_spec_params())
                 inject["--spec-draft-hf"] = addon["draft_hf"]
                 for flag, value in inject.items():
@@ -473,6 +518,9 @@ class ModelProfile:
         env = os.environ.copy()
         if self.cuda_devices:
             env["CUDA_VISIBLE_DEVICES"] = ",".join(self.cuda_devices)
+        if use_dflash:
+            # DFlash2 launch env (flash-attention enablement etc.) — registry-driven.
+            env.update(dflash_spec_env())
 
         return cmd, env
 
@@ -535,6 +583,7 @@ class ModelManager:
         self.profiles_dir = self.config_dir / "profiles"
         self.global_config_path = self.config_dir / "model_manager.yaml"
         self.pid_file = PID_FILE
+        self.state_file = STATE_FILE
         self.log_file = LOG_FILE
 
         # Load global config
@@ -626,6 +675,35 @@ class ModelManager:
         if self.pid_file.exists():
             self.pid_file.unlink()
 
+    # -- Launch state snapshot ------------------------------------------------
+    # Written once at launch with the effective launch configuration (the
+    # dashboard's source of truth for "what is running right now"). Never
+    # updated while the server runs; cleared on stop.
+
+    def _read_state(self) -> Optional[dict]:
+        """Read the launch snapshot, or None if absent/invalid."""
+        if not self.state_file.exists():
+            return None
+        try:
+            data = json.loads(self.state_file.read_text())
+            return data if isinstance(data, dict) else None
+        except (ValueError, IOError):
+            return None
+
+    def _write_state(self, state: dict) -> None:
+        """Write the launch snapshot (write-once semantics at launch time)."""
+        try:
+            self.state_file.write_text(json.dumps(state, indent=2))
+        except IOError as e:
+            print(f"  warning: could not write state file: {e}")
+
+    def _clear_state(self) -> None:
+        if self.state_file.exists():
+            try:
+                self.state_file.unlink()
+            except IOError:
+                pass
+
     def is_running(self) -> bool:
         """Check if a llama serve instance is currently running."""
         pid = self._read_pid()
@@ -658,11 +736,24 @@ class ModelManager:
             if running:
                 healthy = self._check_port_responds()
 
+        # Launch snapshot — what the running server was started with.
+        # Present only while the process it describes is alive; a PID
+        # without a state file (e.g. launched before tasks existed) is
+        # just running, with no task badge.
+        state = self._read_state() if running else None
+        if state:
+            state = {"task": state.get("task"),
+                     "profile": state.get("profile"),
+                     "params": state.get("params") or {}}
+
         return {
             "running": running,
             "pid": pid if running else None,
             "port": self.port,
             "healthy": healthy,
+            "task": (state or {}).get("task"),
+            "profile": (state or {}).get("profile"),
+            "params": (state or {}).get("params") or {},
         }
 
     def _check_port_responds(self, timeout: float = 2.0) -> bool:
@@ -688,12 +779,18 @@ class ModelManager:
         extra_params: Optional[dict[str, Any]] = None,
         dflash2: bool = False,
         background: bool = True,
+        task: Optional[str] = None,
     ) -> Optional[subprocess.Popen]:
         """Launch a llama serve instance.
 
         GPU assignment is automatic based on estimated VRAM:
           <23 GB → single GPU 0 (no tensor split)
           ≥23 GB → dual GPU with --tensor-split 1,1
+
+        *task* selects a task mode from the profile's `tasks:` section —
+        its raw llama.cpp flags merge on top of the base params. Profiles
+        with a tasks: section REQUIRE a task (ValueError otherwise); a task
+        on a profile without one is also a ValueError (symmetric contract).
         """
         if self.is_running():
             pid = self._read_pid()
@@ -712,7 +809,11 @@ class ModelManager:
         else:
             raise ValueError("Either profile_name or model must be specified")
 
-        # Apply extra params
+        # Task mode: resolve + merge the task's raw flags on top of base
+        # params. Raises ValueError on unknown/missing task (→ HTTP 400).
+        profile.params = profile.task_params(task)
+
+        # Apply extra params (explicit overrides win over the task map)
         if extra_params:
             profile.params.update(extra_params)
 
@@ -784,10 +885,21 @@ class ModelManager:
         )
 
         self._write_pid(proc.pid)
+        self._write_state({
+            "pid": proc.pid,
+            "profile": profile.name,
+            "task": task,
+            "model": profile.model,
+            "cuda_devices": profile.cuda_devices or [],
+            "params": {str(k): v for k, v in profile.params.items()},
+            "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        })
         print(f"llama serve launched (PID: {proc.pid})")
         print(f"  Model: {profile.model}")
         print(f"  Host:  {self.host}")
         print(f"  Port:  {self.port}")
+        if task:
+            print(f"  Task:  {task}")
         if profile.cuda_devices:
             print(f"  CUDA:  {','.join(profile.cuda_devices)}")
         print(f"  Log:   {self.log_file}")
@@ -810,6 +922,7 @@ class ModelManager:
         if not self.is_running():
             print(f"Process {pid} not running. Cleaning up PID file.")
             self._clear_pid()
+            self._clear_state()
             return False
 
         if force:
@@ -831,6 +944,7 @@ class ModelManager:
                 print(f"Process {pid} did not exit, sent SIGKILL")
 
         self._clear_pid()
+        self._clear_state()
         print("Stopped.")
         return True
 

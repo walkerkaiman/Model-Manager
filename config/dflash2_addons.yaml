@@ -13,6 +13,14 @@ addons:
     draft_quant: "Q4_K_M"
 
 # Flags injected into the launch command when DFlash2 is enabled.
+# Mirrors the proven Qwen3.8_Q5_Flash.sh launch recipe:
+#   n-max 4, draft fully on GPU 1 (CUDA1) with all draft layers there.
 spec_defaults:
   --spec-type: "draft-dflash"
-  --spec-draft-n-max: "7"
+  --spec-draft-n-max: "4"
+  -ngld: "99"
+  --spec-draft-device: "CUDA1"
+
+# Env vars exported into the launch process when DFlash2 is enabled.
+spec_env:
+  GGML_CUDA_ENABLE_FLASH_ATTENTION: "1"

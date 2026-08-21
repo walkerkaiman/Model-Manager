@@ -12,3 +12,20 @@ description: "Qwen3.8 27B OrcaRouter Q4_K_M (chimingw) \u2014 dual GPU, KV pinne
 model: chimingw/Qwen3.8-27B-Uncensored-OrcaRouter-GGUF:Q4_K_M
 kv_offload: true
 dflash2: true
+tasks:
+  coding: # thinking mode (Qwen official table) — low reasoning effort
+    --temp: '1.0'
+    --top-p: '0.95'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '0.0'
+    --repeat-penalty: '1.0'
+    --reasoning-effort: low
+  philosophy: # instruct mode (Qwen official table) — high reasoning effort
+    --temp: '0.7'
+    --top-p: '0.8'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '1.5'
+    --repeat-penalty: '1.0'
+    --reasoning-effort: high

@@ -1,15 +1,31 @@
---ctx-size: '65536'
---flash-attn: 'on'
+-c: '131072'
+-ngl: '99'
+-sm: 'layer'
 --repeat-penalty: '1.1'
 --temp: '1.0'
---tensor-split: 1,1
 --top-k: '20'
 --top-p: '0.95'
 cuda_devices:
 - '0'
 - '1'
-description: "Qwen3.8 27B Q5_K_L + DFlash2 spec-draft \u2014 dual GPU, runs under\
-  \ the DFlash2 build binary"
+description: "Qwen3.8 27B Q5_K_L + DFlash2 spec-draft — dual GPU, KV pinned, draft on GPU1"
 dflash2: true
 model: bartowski/Qwen3.8-27B-GGUF:Q5_K_L
 kv_offload: true
+tasks:
+  coding: 
+    --temp: '0.7'
+    --top-p: '0.8'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '1.5'
+    --repeat-penalty: '1.1'
+    --reasoning-effort: low
+  philosophy: 
+    --temp: '1.0'
+    --top-p: '.95'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '0.0'
+    --repeat-penalty: '1.1'
+    --reasoning-effort: medium

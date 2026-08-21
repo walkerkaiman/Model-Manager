@@ -1,0 +1,316 @@
+"""Tests for task modes (launch-time param presets).
+
+Covers:
+- ModelProfile.from_dict: parsing the `tasks:` section
+- task_params(): merge-on-top, mandatory-select, unknown task, no-tasks profile
+- launch(): task flags land in the final command + state file written
+- launch(): 400-class ValueErrors (unknown task, task on no-tasks profile,
+  missing task on a tasks profile)
+- stop(): state file cleared
+- status(): surfaces the launch snapshot (task + effective params)
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import model_manager as mm  # noqa: E402
+import model_manager_server as srv  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+
+# -- profile parsing + merge ---------------------------------------------------
+
+def test_from_dict_parses_tasks():
+    p = mm.ModelProfile.from_dict("t", {
+        "model": "x/y:Q5",
+        "--temp": "1.0",
+        "tasks": {
+            "coding": {"--temp": "0.7", "--reasoning-effort": "low"},
+            "philosophy": {"--temp": "1.0", "--reasoning-effort": "high"},
+        },
+    })
+    assert p.tasks == {
+        "coding": {"--temp": "0.7", "--reasoning-effort": "low"},
+        "philosophy": {"--temp": "1.0", "--reasoning-effort": "high"},
+    }
+    # base params are reasoning-agnostic; 'tasks' is not a launch flag
+    assert p.params == {"--temp": "1.0"}
+
+
+def test_from_dict_no_tasks_defaults_empty():
+    p = mm.ModelProfile.from_dict("t", {"model": "x/y:Q5"})
+    assert p.tasks == {}
+
+
+def test_task_params_merges_on_top():
+    p = mm.ModelProfile.from_dict("t", {
+        "model": "x/y:Q5",
+        "--temp": "1.0",
+        "--top-p": "0.95",
+        "tasks": {"coding": {"--temp": "0.7"}},
+    })
+    merged = p.task_params("coding")
+    assert merged["--temp"] == "0.7"
+    assert merged["--top-p"] == "0.95"
+    # base dict is not mutated
+    assert p.params["--temp"] == "1.0"
+
+
+def test_task_params_missing_task_raises():
+    p = mm.ModelProfile.from_dict("t", {
+        "model": "x/y:Q5",
+        "tasks": {"coding": {"--temp": "0.7"}},
+    })
+    with pytest.raises(ValueError, match="must be selected"):
+        p.task_params(None)
+
+
+def test_task_params_unknown_task_raises():
+    p = mm.ModelProfile.from_dict("t", {
+        "model": "x/y:Q5",
+        "tasks": {"coding": {"--temp": "0.7"}},
+    })
+    with pytest.raises(ValueError, match="Unknown task"):
+        p.task_params("vibes")
+
+
+def test_task_params_no_tasks_profile():
+    p = mm.ModelProfile.from_dict("t", {"model": "x/y:Q5", "--temp": "1.0"})
+    assert p.task_params(None) == {"--temp": "1.0"}
+    with pytest.raises(ValueError, match="has no tasks"):
+        p.task_params("coding")
+
+
+# -- launch integration --------------------------------------------------------
+
+def _isolated_mm(tmp_path, monkeypatch):
+    """ModelManager with pid/state/log files redirected to tmp_path."""
+    obj = mm.ModelManager()
+    monkeypatch.setattr(obj, "pid_file", tmp_path / "pid")
+    monkeypatch.setattr(obj, "state_file", tmp_path / "state.json")
+    monkeypatch.setattr(obj, "log_file", tmp_path / "server.log")
+    monkeypatch.setattr(mm.ModelManager, "is_running", lambda self: False)
+    monkeypatch.setattr(mm, "auto_assign_gpu", lambda vram: (["0"], None))
+    monkeypatch.setattr(mm, "estimate_model_vram", lambda m, ctx_size=8192: 11.0)
+
+    class FakeProc:
+        pid = 4242
+    monkeypatch.setattr(mm.subprocess, "Popen", lambda *a, **kw: FakeProc())
+    return obj
+
+
+def _capture_cmd(monkeypatch):
+    captured = []
+    orig = mm.ModelProfile.to_command
+
+    def fake_to_command(self, llama_bin, host, port, dflash2_bin=None):
+        cmd, env = orig(self, llama_bin, host, port, dflash2_bin)
+        captured.append(list(cmd))
+        return cmd, env
+
+    monkeypatch.setattr(mm.ModelProfile, "to_command", fake_to_command)
+    return captured
+
+
+def test_launch_merges_task_flags_into_command(tmp_path, monkeypatch):
+    obj = _isolated_mm(tmp_path, monkeypatch)
+    captured = _capture_cmd(monkeypatch)
+    monkeypatch.setattr(mm.ModelManager, "load_profile", lambda self, name: mm.ModelProfile(
+        name="t",
+        model="bartowski/Qwen3.8-27B-GGUF:Q5_K_L",
+        cuda_devices=["0"],
+        params={"--temp": "1.0", "--top-p": "0.95"},
+        tasks={
+            "coding": {"--temp": "0.7", "--reasoning-effort": "low"},
+            "philosophy": {"--temp": "1.0", "--reasoning-effort": "high"},
+        },
+    ))
+
+    obj.launch(profile_name="t", task="coding")
+
+    assert len(captured) == 1
+    cmd = captured[0]
+    s = " ".join(cmd)
+    assert "--temp 0.7" in s
+    assert "--reasoning-effort low" in s
+    assert "--top-p 0.95" in s  # base flag survives the merge
+    assert "--temp 1.0" not in s
+
+
+def test_launch_writes_state_file(tmp_path, monkeypatch):
+    obj = _isolated_mm(tmp_path, monkeypatch)
+    _capture_cmd(monkeypatch)
+    monkeypatch.setattr(mm.ModelManager, "load_profile", lambda self, name: mm.ModelProfile(
+        name="t",
+        model="bartowski/Qwen3.8-27B-GGUF:Q5_K_L",
+        cuda_devices=["0"],
+        params={"--temp": "1.0"},
+        tasks={"coding": {"--temp": "0.7", "--reasoning-effort": "low"}},
+    ))
+
+    obj.launch(profile_name="t", task="coding")
+
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert state["pid"] == 4242
+    assert state["profile"] == "t"
+    assert state["task"] == "coding"
+    assert state["model"] == "bartowski/Qwen3.8-27B-GGUF:Q5_K_L"
+    assert state["params"]["--temp"] == "0.7"
+    assert state["params"]["--reasoning-effort"] == "low"
+    assert "started_at" in state
+
+
+def test_launch_no_tasks_profile_task_none(tmp_path, monkeypatch):
+    obj = _isolated_mm(tmp_path, monkeypatch)
+    captured = _capture_cmd(monkeypatch)
+    monkeypatch.setattr(mm.ModelManager, "load_profile", lambda self, name: mm.ModelProfile(
+        name="plain",
+        model="x/y:Q5_K_M",
+        params={"--temp": "1.0"},
+    ))
+
+    obj.launch(profile_name="plain")  # no task — fine for a no-tasks profile
+
+    cmd = captured[0]
+    assert "--temp 1.0" in " ".join(cmd)
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert state["task"] is None
+
+
+def test_launch_unknown_task_raises(tmp_path, monkeypatch):
+    obj = _isolated_mm(tmp_path, monkeypatch)
+    _capture_cmd(monkeypatch)
+    monkeypatch.setattr(mm.ModelManager, "load_profile", lambda self, name: mm.ModelProfile(
+        name="t",
+        model="x/y:Q5_K_M",
+        tasks={"coding": {"--temp": "0.7"}},
+    ))
+    with pytest.raises(ValueError):
+        obj.launch(profile_name="t", task="vibes")
+
+
+def test_launch_task_on_no_tasks_profile_raises(tmp_path, monkeypatch):
+    obj = _isolated_mm(tmp_path, monkeypatch)
+    _capture_cmd(monkeypatch)
+    monkeypatch.setattr(mm.ModelManager, "load_profile", lambda self, name: mm.ModelProfile(
+        name="plain",
+        model="x/y:Q5_K_M",
+        params={},
+    ))
+    with pytest.raises(ValueError):
+        obj.launch(profile_name="plain", task="coding")
+
+
+def test_launch_missing_task_on_tasks_profile_raises(tmp_path, monkeypatch):
+    obj = _isolated_mm(tmp_path, monkeypatch)
+    _capture_cmd(monkeypatch)
+    monkeypatch.setattr(mm.ModelManager, "load_profile", lambda self, name: mm.ModelProfile(
+        name="t",
+        model="x/y:Q5_K_M",
+        tasks={"coding": {"--temp": "0.7"}},
+    ))
+    with pytest.raises(ValueError):
+        obj.launch(profile_name="t")  # no task — must not fall back to base
+
+
+# -- stop clears state ----------------------------------------------------------
+
+def test_stop_clears_state_file(tmp_path, monkeypatch):
+    obj = _isolated_mm(tmp_path, monkeypatch)
+    (tmp_path / "pid").write_text("4242")
+    (tmp_path / "state.json").write_text(json.dumps({"pid": 4242, "task": "coding"}))
+    monkeypatch.setattr(mm.ModelManager, "is_running", lambda self: False)
+    obj.stop(force=True)
+    assert not (tmp_path / "pid").exists()
+    assert not (tmp_path / "state.json").exists()
+
+
+def test_stale_state_cleared_when_process_dead(tmp_path, monkeypatch):
+    obj = _isolated_mm(tmp_path, monkeypatch)
+    (tmp_path / "pid").write_text("99999")
+    (tmp_path / "state.json").write_text(json.dumps({"pid": 99999, "task": "coding"}))
+    monkeypatch.setattr(mm.ModelManager, "is_running", lambda self: False)
+    obj.stop()  # process dead → cleanup path
+    assert not (tmp_path / "state.json").exists()
+
+
+# -- status surfaces the snapshot -----------------------------------------------
+
+def test_status_surfaces_task_and_params(tmp_path, monkeypatch):
+    obj = _isolated_mm(tmp_path, monkeypatch)
+    # status() checks the real pid with os.kill — use our own pid
+    (tmp_path / "pid").write_text(str(os.getpid()))
+    (tmp_path / "state.json").write_text(json.dumps({
+        "pid": os.getpid(), "profile": "t", "task": "coding",
+        "params": {"--temp": "0.7", "--reasoning-effort": "low"},
+    }))
+    monkeypatch.setattr(mm.ModelManager, "is_running", lambda self: True)
+    monkeypatch.setattr(mm.ModelManager, "_check_port_responds", lambda self, timeout=2.0: True)
+
+    st = obj.status()
+    assert st["running"] is True
+    assert st["task"] == "coding"
+    assert st["profile"] == "t"
+    assert st["params"]["--temp"] == "0.7"
+
+
+def test_status_without_state_file_has_no_task(tmp_path, monkeypatch):
+    obj = _isolated_mm(tmp_path, monkeypatch)
+    (tmp_path / "pid").write_text(str(os.getpid()))
+    monkeypatch.setattr(mm.ModelManager, "is_running", lambda self: True)
+    monkeypatch.setattr(mm.ModelManager, "_check_port_responds", lambda self, timeout=2.0: True)
+
+    st = obj.status()
+    assert st["running"] is True
+    assert st["task"] is None
+    assert st["params"] == {}
+
+
+# -- API: task errors surface as HTTP 400 --------------------------------------
+
+def _api_mm(monkeypatch):
+    fake = mm.ModelManager()
+    fake.is_running = lambda: False
+    monkeypatch.setattr(srv, "mm", fake)
+    return fake
+
+
+def test_api_launch_unknown_task_is_400(monkeypatch):
+    fake = _api_mm(monkeypatch)
+    def raise_unknown(*a, **kw):
+        raise ValueError("Unknown task 'vibes' for profile 't'")
+    fake.launch = raise_unknown
+    with TestClient(srv.app) as c:
+        resp = c.post("/api/launch", json={"profile": "t", "task": "vibes"})
+    assert resp.status_code == 400
+    assert "Unknown task" in resp.text
+
+
+def test_api_launch_task_on_no_tasks_profile_is_400(monkeypatch):
+    fake = _api_mm(monkeypatch)
+    def raise_no_tasks(*a, **kw):
+        raise ValueError("Profile 'plain' has no tasks — nothing to select from")
+    fake.launch = raise_no_tasks
+    with TestClient(srv.app) as c:
+        resp = c.post("/api/launch", json={"profile": "plain", "task": "coding"})
+    assert resp.status_code == 400
+    assert "no tasks" in resp.text
+
+
+def test_api_profiles_expose_tasks():
+    with TestClient(srv.app) as c:
+        data = c.get("/api/profiles").json()
+    by_name = {p["name"]: p for p in data["profiles"]}
+    # every real profile should now expose a `tasks` dict
+    for name, p in by_name.items():
+        if "error" not in p:
+            assert "tasks" in p, f"profile {name} missing tasks key"
+    # the Qwen3.8 dflash2 profile has both modes
+    assert set(by_name["qwen3.8-27b-dflash2"]["tasks"].keys()) == {"coding", "philosophy"}

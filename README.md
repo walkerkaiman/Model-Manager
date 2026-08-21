@@ -87,7 +87,7 @@ uv run python model_manager_server.py
 # CLI
 mm list                      # list profiles
 mm status                    # running state + health
-mm serve qwen3.8-27b-ud-q6   # launch a profile
+mm serve dagger-27b-q6   # launch a profile
 mm stop                      # stop it
 
 # Per-model scripts (deterministic, one per cached model)

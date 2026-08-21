@@ -14,6 +14,7 @@ var state = {
   categories: [],
   selectedProfile: null,
   selectedProfileObj: null,
+  selectedTask: null,
   pollTimer: null,
   pollIntervalMs: 5000,
   theme: "dark",
@@ -35,6 +36,20 @@ function fmtGb(n, digits) {
   digits = digits == null ? 1 : digits;
   if (n == null || isNaN(n)) return "–";
   return n.toFixed(digits) + " GB";
+}
+
+// Effective params for the selected profile = base params with the selected
+// task's raw flags merged on top (mirrors the backend merge). Returns null
+// when no profile is selected.
+function effectiveParams() {
+  var p = state.selectedProfileObj;
+  if (!p) return null;
+  var merged = Object.assign({}, p.params || {});
+  var task = state.selectedTask;
+  if (task && p.tasks && p.tasks[task]) {
+    Object.assign(merged, p.tasks[task]);
+  }
+  return merged;
 }
 
 // ── fetch helpers ────────────────────────────────────────────────────────────
@@ -68,14 +83,13 @@ async function loadInitial() {
   var res = await Promise.all([
     api("/api/config").catch(function () { return null; }),
     api("/api/status").catch(function () { return null; }),
-    api("/api/gpus").catch(function () { return { gpus: [], history: [] }; }),
+    api("/api/gpus").catch(function () { return { gpus: [] }; }),
     api("/api/profiles").catch(function () { return { profiles: [] }; }),
     api("/api/categories").catch(function () { return { categories: [], total: 0 }; }),
   ]);
   state.config = res[0];
   state.status = res[1];
   state.gpus = (res[2] && res[2].gpus) || [];
-  state.history = (res[2] && res[2].history) || [];
   state.profiles = ((res[3] && res[3].profiles) || []).filter(function (p) { return !p.error; });
   state.categories = (res[4] && res[4].categories) || [];
 }
@@ -86,15 +100,10 @@ async function refreshAll() {
       api("/api/gpus").catch(function () { return null; }),
       api("/api/status").catch(function () { return null; }),
     ]);
-    if (res[0]) {
-      state.gpus = res[0].gpus || [];
-      state.history = res[0].history || [];
-    }
+    if (res[0]) state.gpus = res[0].gpus || [];
     if (res[1]) state.status = res[1];
     renderStatus();
     renderGpus();
-    renderKpis();
-    renderHistory();
     renderSubtitle();
   } catch (e) { /* transient — keep last good state */ }
 }
@@ -105,29 +114,6 @@ function renderSubtitle() {
   if (!el || !state.config) return;
   var cards = state.gpus.length ? state.gpus.length : "no";
   el.textContent = "llama serve · " + cards + " × RTX · port " + state.config.port;
-}
-
-function renderProfiles() {
-  var list = $("#profile-list");
-  if (!list) return;
-  list.innerHTML = state.profiles
-    .map(function (p) {
-      var active = p.name === state.selectedProfile ? " active" : "";
-      return '<div class="profile-item' + active + '" role="listitem" data-profile="' + esc(p.name) + '" tabindex="0">' +
-        '<span class="p-dot"></span>' +
-        '<span class="p-meta">' +
-        '<span class="p-name">' + esc(p.name) + "</span>" +
-        '<span class="p-desc">' + esc(p.description || "") + "</span>" +
-        "</span></div>";
-    })
-    .join("");
-  $$("#profile-list .profile-item").forEach(function (el) {
-    var name = el.getAttribute("data-profile");
-    el.addEventListener("click", function () { selectProfile(name); });
-    el.addEventListener("keydown", function (e) {
-      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectProfile(name); }
-    });
-  });
 }
 
 function estimateFromName(model) {
@@ -169,7 +155,10 @@ function renderProfileTable() {
       : '<span class="tag tag-off">off</span>';
     var active = p.name === state.selectedProfile ? " active" : "";
     var modelName = (p.model || "").split("/").pop();
-    var est = estimateFromName(p.model);
+    // Prefer the server estimate: real GGUF file size + ctx-sized KV cache,
+    // divided across this profile's GPUs. Fall back to name-parsing only when
+    // an older backend doesn't send the field yet.
+    var est = (typeof p.vram_est_gb_per_gpu === "number") ? p.vram_est_gb_per_gpu : estimateFromName(p.model);
     return '<tr data-profile="' + esc(p.name) + '" class="' + active + '">' +
       '<td class="td-profile">' + esc(p.name) + "</td>" +
       '<td class="td-model" title="' + esc(p.model || "") + '">' + esc(modelName) + "</td>" +
@@ -203,14 +192,14 @@ function renderStatus() {
   } else if (s.healthy) {
     badge.textContent = "running";
     badge.className = "status-badge running";
-    detail.textContent = "PID " + s.pid + " · :" + s.port + " · healthy";
+    var taskPart = s.task ? " · task " + s.task : "";
+    detail.textContent = "PID " + s.pid + " · :" + s.port + " · healthy" + taskPart;
   } else {
     badge.textContent = "starting";
     badge.className = "status-badge running";
-    detail.textContent = "PID " + s.pid + " · :" + s.port + " · waiting for /health";
+    var taskPart2 = s.task ? " · task " + s.task : "";
+    detail.textContent = "PID " + s.pid + " · :" + s.port + " · waiting for /health" + taskPart2;
   }
-  var dot = $("#notif-dot");
-  if (dot) dot.hidden = !s.running;
 }
 
 function renderGpus() {
@@ -244,137 +233,41 @@ function renderGpus() {
   }).join("");
 }
 
-// ── KPIs ─────────────────────────────────────────────────────────────────────
-function sparkline(values, color) {
-  if (!values || values.length < 2) return "";
-  var w = 120, h = 30, pad = 2;
-  var min = Math.min.apply(null, values), max = Math.max.apply(null, values);
-  var span = max - min || 1;
-  var pts = values.map(function (v, i) {
-    var x = pad + (i / (values.length - 1)) * (w - pad * 2);
-    var y = h - pad - ((v - min) / span) * (h - pad * 2);
-    return x.toFixed(1) + "," + y.toFixed(1);
-  });
-  return '<svg viewBox="0 0 ' + w + " " + h + '" preserveAspectRatio="none" aria-hidden="true">' +
-    '<polyline points="' + pts.join(" ") + '" fill="none" stroke="' + color + '" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>' +
-    "</svg>";
-}
 
-function renderKpis() {
-  var gpus = state.gpus;
-  var total = gpus.reduce(function (a, g) { return a + g.total_gb; }, 0);
-  var free = gpus.reduce(function (a, g) { return a + g.free_gb; }, 0);
-  var used = total - free;
-  var hist = state.history;
-
-  var kProfiles = $("#kpi-profiles");
-  if (kProfiles) kProfiles.textContent = String(state.profiles.length);
-  var kVram = $("#kpi-vram");
-  if (kVram) kVram.textContent = total ? total.toFixed(0) + " GB" : "–";
-  var kUsed = $("#kpi-used");
-  if (kUsed) kUsed.textContent = total ? used.toFixed(1) + " GB" : "–";
-  var kServer = $("#kpi-server");
-  if (kServer) {
-    var s = state.status;
-    if (!s) { kServer.textContent = "–"; kServer.style.color = ""; }
-    else if (!s.running) { kServer.textContent = "Off"; kServer.style.color = "var(--text-muted)"; }
-    else if (s.healthy) { kServer.textContent = "Up"; kServer.style.color = "var(--status-success)"; }
-    else { kServer.textContent = "…"; kServer.style.color = "var(--status-warning)"; }
-  }
-
-  var tServer = $("#kpi-server-trend");
-  if (tServer) {
-    var s2 = state.status;
-    tServer.innerHTML = !s2 ? ""
-      : !s2.running ? '<span class="kpi-trend flat">idle</span>'
-        : s2.healthy ? '<span class="kpi-trend up">ok</span>'
-          : '<span class="kpi-trend down">degraded</span>';
-  }
-
-  var freeSeries = hist.map(function (h) { return h.free_gb[0] || 0; });
-  var sProfiles = $("#spark-profiles");
-  if (sProfiles) sProfiles.innerHTML = sparkline(state.profiles.map(function (_, i) { return i + 1; }), "var(--accent-purple)");
-  var sVram = $("#spark-vram");
-  if (sVram) sVram.innerHTML = sparkline(freeSeries, "var(--accent-purple)");
-  var sUsed = $("#spark-used");
-  if (sUsed) sUsed.innerHTML = sparkline(freeSeries.map(function (v) { return -v; }), "var(--accent-orange)");
-  var sServer = $("#spark-server");
-  if (sServer) sServer.innerHTML = sparkline(freeSeries, "var(--accent-4)");
-}
-
-// ── VRAM history chart ───────────────────────────────────────────────────────
-function renderHistory() {
-  var wrap = $("#vram-chart");
-  var empty = $("#vram-empty");
-  var legend = $("#vram-legend");
-  if (!wrap) return;
-
-  var hist = state.history;
-  var colors = ["var(--accent-1)", "var(--accent-2)", "var(--accent-3)", "var(--accent-4)"];
-  if (legend) {
-    legend.innerHTML = state.gpus.slice(0, 4).map(function (g, i) {
-      return '<span class="legend-item"><i class="dot" style="background:' + colors[i % 4] + '"></i>GPU ' + g.index + "</span>";
-    }).join("");
-  }
-  if (!hist.length) {
-    wrap.innerHTML = "";
-    if (empty) empty.hidden = false;
-    return;
-  }
-  if (empty) empty.hidden = true;
-
-  var w = 640, h = 220, padL = 34, padR = 10, padT = 10, padB = 22;
-  var allVals = hist.reduce(function (a, e) { return a.concat(e.free_gb); }, [])
-    .concat(state.gpus.map(function (g) { return g.total_gb; }));
-  var yMax = Math.max.apply(null, allVals.concat([1])) * 1.05;
-  var x = function (i) { return padL + (hist.length === 1 ? 0 : (i / (hist.length - 1)) * (w - padL - padR)); };
-  var y = function (v) { return h - padB - (v / yMax) * (h - padT - padB); };
-
-  var grid = "";
-  var gridSteps = 4;
-  for (var i = 0; i <= gridSteps; i++) {
-    var v = (yMax / gridSteps) * i;
-    var yy = y(v);
-    grid += '<line x1="' + padL + '" y1="' + yy.toFixed(1) + '" x2="' + (w - padR) + '" y2="' + yy.toFixed(1) + '" stroke="var(--border-soft)" stroke-width="1"/>' +
-      '<text x="' + (padL - 6) + '" y="' + (yy + 3).toFixed(1) + '" text-anchor="end" font-size="10" fill="var(--text-faint)">' + v.toFixed(0) + "</text>";
-  }
-  var now = hist[hist.length - 1].ts * 1000;
-  var xlabels = "";
-  var tickIdx = hist.length <= 3 ? [0, hist.length - 1] : [0, Math.floor(hist.length / 2), hist.length - 1];
-  // dedupe indices (short histories) and skip ticks whose minute label repeats
-  var seenIdx = {}, seenLabel = {};
-  tickIdx = tickIdx.filter(function (idx) {
-    if (seenIdx[idx]) return false;
-    seenIdx[idx] = true;
-    var mins = Math.round((now - hist[idx].ts * 1000) / 60000);
-    var label = mins <= 0 ? "now" : "-" + mins + "m";
-    if (seenLabel[label]) return false;
-    seenLabel[label] = true;
-    return true;
-  });
-  tickIdx.forEach(function (idx) {
-    var mins = Math.round((now - hist[idx].ts * 1000) / 60000);
-    var label = mins <= 0 ? "now" : "-" + mins + "m";
-    xlabels += '<text x="' + x(idx).toFixed(1) + '" y="' + (h - 6) + '" text-anchor="middle" font-size="10" fill="var(--text-faint)">' + label + "</text>";
-  });
-
-  var nGpu = Math.min(state.gpus.length, 4) || 2;
-  var lines = "";
-  for (var g = 0; g < nGpu; g++) {
-    var pts = hist.map(function (e, i) { return x(i).toFixed(1) + "," + y(e.free_gb[g] != null ? e.free_gb[g] : 0).toFixed(1); }).join(" ");
-    lines += '<path class="line" d="M ' + pts + '" fill="none" stroke="' + colors[g % 4] + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
-  }
-
-  wrap.innerHTML = '<svg viewBox="0 0 ' + w + " " + h + '" preserveAspectRatio="none" role="img" aria-label="Free VRAM over time">' +
-    grid + xlabels + lines + "</svg>";
-}
 
 // ── selection + launch card ──────────────────────────────────────────────────
+function fillTaskDropdown() {
+  var sel = $("#launch-task");
+  if (!sel) return;
+  var p = state.selectedProfileObj;
+  var names = (p && p.tasks) ? Object.keys(p.tasks) : [];
+  sel.innerHTML = '<option value="">Select task…</option>' +
+    names.map(function (n) {
+      return '<option value="' + esc(n) + '">' + esc(n.charAt(0).toUpperCase() + n.slice(1)) + "</option>";
+    }).join("");
+  sel.hidden = !names.length;
+  sel.disabled = false;
+  // A fresh selection (or a no-tasks profile) resets the picked task.
+  state.selectedTask = null;
+  sel.value = "";
+  updateLaunchGate();
+}
+
+function updateLaunchGate() {
+  var btn = $("#launch-btn");
+  if (!btn) return;
+  // Mandatory: a profile with tasks must have a task picked before launch.
+  // (No-target launches stay clickable and toast, matching the original UX.)
+  var tasksRequired = !!(state.selectedProfileObj && state.selectedProfileObj.tasks);
+  btn.disabled = tasksRequired && !state.selectedTask;
+}
+
 function fillLaunchCard() {
   var p = state.selectedProfileObj;
   var model = $("#launch-model");
   var cuda = $("#launch-cuda");
   var summary = $("#profile-summary");
+  fillTaskDropdown();
   if (!p) return;
   if (model) model.value = p.model || "";
   if (cuda) cuda.value = (p.cuda_devices || []).join(",");
@@ -391,9 +284,9 @@ function selectProfile(name) {
     if (state.profiles[i].name === name) { p = state.profiles[i]; break; }
   }
   state.selectedProfile = name;
-  state.selectedProfileObj = p || { name: name, model: "", cuda_devices: [], params: {}, dflash2: false };
+  state.selectedProfileObj = p || { name: name, model: "", cuda_devices: [], params: {}, dflash2: false, tasks: {} };
+  state.selectedTask = null;
   fillLaunchCard();
-  renderProfiles();
   renderProfileTable();
   updateCmdPreview();
   // background: fetch the full profile to enrich params (best-effort)
@@ -422,10 +315,12 @@ function updateCmdPreview() {
   var mm = model || (p && p.model) || "";
   var txt = "CUDA_VISIBLE_DEVICES=" + (cuda || "auto") + " " + bin + sub + " -hf " + mm;
   if (cuda) txt += "  # GPU " + cuda;
-  var params = p ? Object.keys(p.params || {}) : [];
-  for (var i = 0; i < params.length; i++) {
-    var k = params[i];
-    txt += "  " + k + " " + (p.params || {})[k];
+  // Show the effective params: base + selected task merged on top.
+  var params = effectiveParams();
+  var keys = params ? Object.keys(params) : [];
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    txt += "  " + k + " " + params[k];
   }
   el.textContent = txt;
 }
@@ -438,15 +333,21 @@ async function launch() {
     showToast("Select a profile or enter a model first", "error");
     return;
   }
+  // Task mode: mandatory when the selected profile declares tasks.
+  var p = state.selectedProfileObj;
+  if (state.selectedProfile && p && p.tasks && !state.selectedTask) {
+    showToast("Pick a task mode first", "error");
+    return;
+  }
   var btn = $("#launch-btn");
   if (btn) btn.disabled = true;
   try {
-    var p = state.selectedProfileObj;
     var body = {
       profile: state.selectedProfile || null,
       model: state.selectedProfile ? undefined : model,
       extra_params: state.selectedProfile ? Object.assign({}, (p && p.params) || {}) : {},
       dflash2: !!(p && p.dflash2),
+      task: state.selectedProfile ? (state.selectedTask || undefined) : undefined,
     };
     var res = await apiPost("/api/launch", body);
     showToast("Launched — PID " + (res.pid || "?"), "success");
@@ -455,6 +356,7 @@ async function launch() {
     showToast("Launch failed: " + e.message, "error");
   } finally {
     if (btn) btn.disabled = false;
+    updateLaunchGate();
   }
 }
 
@@ -474,16 +376,12 @@ async function stop() {
   }
 }
 
-// ── theme + sidebar ──────────────────────────────────────────────────────────
+// ── theme ────────────────────────────────────────────────────────────────────
 function applyTheme(theme) {
   state.theme = theme;
   var root = document.documentElement;
   if (theme === "light") root.setAttribute("data-theme", "light");
   else root.removeAttribute("data-theme");
-  var light = $("#theme-light");
-  var dark = $("#theme-dark");
-  if (light) light.classList.toggle("active", theme === "light");
-  if (dark) dark.classList.toggle("active", theme === "dark");
   try { localStorage.setItem("mm-theme", theme); } catch (e) {}
 }
 
@@ -493,34 +391,11 @@ function initTheme() {
   applyTheme(saved);
 }
 
-function toggleSidebarCollapsed() {
-  var app = $("#app-root");
-  app.classList.toggle("sidebar-collapsed");
-  try { localStorage.setItem("mm-collapsed", app.classList.contains("sidebar-collapsed") ? "1" : "0"); } catch (e) {}
-}
-
-function toggleSidebarMobile() {
-  var app = $("#app-root");
-  app.classList.toggle("sidebar-open");
-}
-
 // ── boot ─────────────────────────────────────────────────────────────────────
 async function boot() {
   initTheme();
   var app = $("#app-root");
   if (!app) return;
-  try { if (localStorage.getItem("mm-collapsed") === "1") app.classList.add("sidebar-collapsed"); } catch (e) {}
-  var collapseBtn = $("#sidebar-collapse");
-  if (collapseBtn) collapseBtn.addEventListener("click", toggleSidebarCollapsed);
-  var mobileToggle = $("#sidebar-toggle");
-  if (mobileToggle) mobileToggle.addEventListener("click", toggleSidebarMobile);
-  var backdrop = $("#sidebar-backdrop");
-  if (backdrop) backdrop.addEventListener("click", function () { app.classList.remove("sidebar-open"); });
-
-  var tLight = $("#theme-light");
-  var tDark = $("#theme-dark");
-  if (tLight) tLight.addEventListener("click", function () { applyTheme("light"); });
-  if (tDark) tDark.addEventListener("click", function () { applyTheme("dark"); });
 
   var launchBtn = $("#launch-btn");
   if (launchBtn) launchBtn.addEventListener("click", launch);
@@ -531,13 +406,13 @@ async function boot() {
   [$("#launch-model"), $("#launch-cuda")].forEach(function (el) {
     if (el) el.addEventListener("input", updateCmdPreview);
   });
-  $$(".nav-item").forEach(function (el) {
-    el.addEventListener("click", function (e) {
-      e.preventDefault();
-      $$(".nav-item").forEach(function (n) { n.classList.remove("active"); });
-      el.classList.add("active");
-    });
+  var taskSel = $("#launch-task");
+  if (taskSel) taskSel.addEventListener("change", function () {
+    state.selectedTask = taskSel.value || null;
+    updateCmdPreview();
+    updateLaunchGate();
   });
+  updateLaunchGate();
 
   try {
     await loadInitial();
@@ -545,12 +420,9 @@ async function boot() {
     showToast("Failed to load: " + e.message, "error");
   }
 
-  renderProfiles();
   renderProfileTable();
   renderStatus();
   renderGpus();
-  renderKpis();
-  renderHistory();
   renderSubtitle();
   updateCmdPreview();
 
