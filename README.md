@@ -29,27 +29,51 @@ scripts/
 
 ## GPU + KV strategy
 
-`auto_assign_gpu()` picks the placement from live `nvidia-smi` free VRAM:
-the model fits one card → single GPU; otherwise it splits across the two
-most-headroom cards (`--tensor-split 1,1`).
+`auto_assign_gpu()` picks the placement from live `nvidia-smi` free VRAM
+and a ctx-aware VRAM estimate (`estimate_model_vram()`): the model fits one
+card → single GPU; otherwise it splits across the two most-headroom cards
+(`--tensor-split 1,1`). When a profile explicitly sets `cuda_devices`, that
+choice is respected — `auto_assign_gpu()` only runs when `cuda_devices` is
+absent.
 
-The KV cache policy follows the placement (injected as a bare flag, since
-this llama build rejects the `--kv-offload false` value form):
+### VRAM estimate
 
-- **single GPU** → `--kv-offload` — KV may spill into host RAM
-- **dual GPU**  → `--no-kv-offload` — KV pinned to the GPUs (no RAM spill)
+`estimate_model_vram(model_id, ctx_size)` computes the expected VRAM as:
 
-An explicit `--kv-offload` / `--no-kv-offload` in a profile always wins.
+  GGUF file size on disk + KV cache (scales with `ctx_size`) + 2 GB compute overhead
+
+The KV cache term is derived from the model's parameter count, context
+length, and bytes-per-element — so a 27B model at 65K context correctly
+estimates ~36 GB (weights + ~16 GB KV), triggering dual-GPU assignment.
+Previously a flat 4 GB overhead was used regardless of context, which
+underestimated large-context models and caused OOM on single GPU.
+
+### KV cache offload
+
+All models launch with `--kv-offload` (GPU-first): llama.cpp keeps the KV
+cache on GPU when there is room and spills to host RAM only when VRAM is
+exhausted. This prevents OOM on dual-GPU when the model + KV cache exceeds
+available VRAM.
+
+An explicit `--kv-offload` or `--no-kv-offload` in a profile always wins —
+use `--no-kv-offload` to force KV onto the GPUs with no fallback (will OOM
+if it does not fit).
 
 ## Two llama.cpp builds
 
 Most models run under the system binary as `llama serve`. **Anything using
-the Qwen3.8 DFlash2 spec-draft addon runs under the standalone build binary**
+a DFlash2 spec-draft addon runs under the standalone build binary**
 (`config: dflash2_bin`, `…/Llama.cpp/llama.cpp/build/bin/llama-server`),
 invoked directly with no `serve` subcommand, with `--spec-type draft-dflash`
 and `--spec-draft-hf` injected from `dflash2_addons.yaml`. Routing is
 automatic: a profile with `dflash2: true` and a registered draft uses the
 build binary; everything else uses the system llama.
+
+The DFlash2 registry (`config/dflash2_addons.yaml`) maps base-model
+substrings to their draft companions. Every profile whose model matches a
+registry entry must set `dflash2: true` — the audit
+(`tests/test_vram_estimate.py` + manual check) confirms all three
+Qwen3.8-27B profiles (dflash2, ud-q6, orca-q4) have it enabled.
 
 ## Quick start
 
@@ -93,9 +117,20 @@ hamburger-driven overlay.
 
 ```
 uv pip install --python .venv/bin/python httpx pytest   # once
-.venv/bin/python -m pytest tests/ -q                    # backend: /api/gpus, static serving
+.venv/bin/python -m pytest tests/ -q                    # 23 tests:
+                                                         #   test_server_api   (11)
+                                                         #   test_server_port   (3)
+                                                         #   test_vram_estimate (6)
+                                                         #   test_kv_offload    (3)
 npm test                                                # frontend: vitest + jsdom (static/app.js)
 ```
+
+`test_vram_estimate.py` — ctx-aware VRAM estimate + GPU auto-assignment:
+scales with context, 27B@65K exceeds single-GPU, 7B@65K fits single-GPU,
+explicit `cuda_devices` respected.
+
+`test_kv_offload.py` — KV offload strategy: dual-GPU allows spill
+(GPU-first), single-GPU allows spill, explicit `--no-kv-offload` wins.
 
 ## Regenerating the param registry
 

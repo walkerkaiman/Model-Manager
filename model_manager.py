@@ -51,8 +51,32 @@ QUANT_BITS_PER_WEIGHT: dict[str, float] = {
     "Q8_0": 8.5,
 }
 
-# Additional VRAM per GPU session (KV cache + compute buffers + flash-attn scratch)
-GPU_OVERHEAD_GB = 4.0
+# Additional VRAM per GPU session (compute buffers + flash-attn scratch).
+# This is the fixed overhead that does NOT scale with context size.
+GPU_OVERHEAD_GB = 2.0
+
+# KV cache memory scales with context size.  For GQA models the KV cache is:
+#   2 * n_layers * n_ctx * n_kv_heads * head_dim * bytes_per_element
+# We don't have the exact architecture for every model, so we use a
+# conservative per-billion-parameter KV cost derived from Qwen3.8-27B:
+#   64 layers, 8 KV heads, 128 head_dim, fp16 → ~0.244 MB/token →
+#   ~8 GB at 32768 ctx, ~16 GB at 65536 ctx.
+# Per billion params: 8 GB / 27B / 32768 = ~9.06e-6 GB/(token·B)
+KV_CACHE_PER_TOKEN_PER_B = 9.06e-6  # GB per token per billion parameters
+
+
+def _estimate_kv_cache_gb(model_id: str, ctx_size: int) -> float:
+    """Estimate KV cache VRAM (GB) for *model_id* at *ctx_size* tokens.
+
+    The constant already accounts for both K and V tensors (2 * n_layers *
+    n_ctx * n_kv_heads * head_dim * bytes_per_element), so no extra 2x.
+    """
+    param_match = re.search(r'(\d+)\s*B', model_id, re.IGNORECASE)
+    if not param_match:
+        # Unknown param count — return a conservative flat estimate
+        return GPU_OVERHEAD_GB
+    params_b = float(param_match.group(1))
+    return params_b * KV_CACHE_PER_TOKEN_PER_B * ctx_size
 
 # Threshold: models estimated above this VRAM use dual-GPU tensor split
 DUAL_GPU_THRESHOLD_GB: float = 23.0
@@ -77,17 +101,20 @@ def _find_model_file(model_id: str) -> Optional[Path]:
 
 
 def estimate_model_vram(model_id: str, ctx_size: int = 8192) -> float:
-    """Estimate VRAM (GB) needed to run *model_id*.
+    """Estimate VRAM (GB) needed to run *model_id* at *ctx_size* context.
 
-    Uses actual GGUF file size on disk when available; falls back to
-    bits-per-weight heuristic from the model name string.
-    Returns -1 if nothing can be determined.
+    Weights are from the actual GGUF file size on disk when available,
+    or a bits-per-weight heuristic from the model name.  KV cache is
+    estimated from context size and parameter count.  Returns -1 if
+    nothing can be determined.
     """
+    kv_gb = _estimate_kv_cache_gb(model_id, ctx_size)
+
     # --- Real file size (preferred) -----------------------------------------
     fpath = _find_model_file(model_id)
     if fpath and fpath.stat().st_size > 1_000:
         weights_gb = fpath.stat().st_size / (1024 ** 3)
-        return weights_gb + GPU_OVERHEAD_GB
+        return weights_gb + kv_gb + GPU_OVERHEAD_GB
 
     # --- Fallback: parse name for param count + quant -----------------------
     quant_match = re.search(r':(Q\d+[_A-Z]*|F16|BF16)', model_id)
@@ -106,7 +133,7 @@ def estimate_model_vram(model_id: str, ctx_size: int = 8192) -> float:
 
     params_billions = float(param_match.group(1))
     vram_gb = (params_billions * 1e9 * bits_per_weight / 8.0) / (1024 ** 3)
-    return vram_gb + GPU_OVERHEAD_GB
+    return vram_gb + kv_gb + GPU_OVERHEAD_GB
 
 
 def _query_gpu_vram() -> list[tuple[int, float]]:
@@ -193,28 +220,24 @@ def auto_assign_gpu(vram_gb: float) -> tuple[list[str], Optional[str]]:
     return [str(best_idx)], None
 
 
-# -- KV cache offload strategy ----------------------------------------------
+# -- KV cache strategy --------------------------------------------------------
 # Flags that control KV-cache offloading to host RAM. Handled out-of-band in
 # to_command (emitted as bare flags) because this llama build rejects the
 # registry's boolean value form ('--kv-offload false').
 KV_OFFLOAD_FLAGS = {"--kv-offload", "--no-kv-offload", "-kvo", "-nkvo"}
 
 
-def _kv_truthy(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in ("1", "true", "on", "yes")
-    return bool(value)
-
-
 def _explicit_kv_offload(params: dict) -> Optional[bool]:
-    """Return KV-offload intent from explicit user flags, or None if absent."""
+    """Return KV-offload intent from explicit user flags, or None if absent.
+
+    All models spill the KV cache to RAM (--kv-offload). The only way out is
+    an explicit --no-kv-offload pinning KV onto the GPUs (will OOM if it
+    doesn't fit)."""
     for flag, value in params.items():
         if flag in ("--no-kv-offload", "-nkvo"):
             return False
         if flag in ("--kv-offload", "-kvo"):
-            return _kv_truthy(value)
+            return True  # bare flag — this build rejects '--kv-offload false'
     return None
 
 
@@ -283,7 +306,7 @@ DEFAULT_GLOBAL_CONFIG: dict[str, Any] = {
     # Standalone llama-server from the local DFlash2 build. Anything using the
     # Qwen3.8 DFlash2 spec-draft addon MUST run under this binary (it is
     # invoked directly, with NO 'serve' subcommand, unlike the system llama).
-    "dflash2_bin": "/home/kaiman/Documents/Llama.cpp/llama.cpp/build/bin/llama-server",
+    "dflash2_bin": "/home/kaiman/Documents/Llama.cpp/llama-server",
     "host": "127.0.0.1",
     "port": 8080,
     "hf_cache_dir": str(Path.home() / ".cache" / "huggingface"),
@@ -413,15 +436,16 @@ class ModelProfile:
                         cmd.extend([flag, str(value)])
 
         # Add all params (validated through the registry)
-        # --- KV cache offload strategy -------------------------------------
+        # --- KV cache strategy ---------------------------------------------
         # Emitted as a BARE flag. The registry boolean path would emit
         # '--kv-offload false', which this llama build rejects, so KV is
-        # handled out-of-band. single GPU → spill to RAM; dual GPU → pin.
+        # handled out-of-band. Default: GPU-first with RAM spill; an explicit
+        # --no-kv-offload pins KV onto the GPUs (OOM risk if it doesn't fit).
         kv = self.kv_offload
         if kv is None:
             kv = _explicit_kv_offload(self.params)
         if kv is None:
-            kv = len(self.cuda_devices or []) <= 1
+            kv = True  # GPU-first, spill to RAM when VRAM fills
         cmd.append("--no-kv-offload" if not kv else "--kv-offload")
 
         for flag, value in self.params.items():
@@ -696,28 +720,42 @@ class ModelManager:
         if dflash2:
             profile.dflash2 = True
 
-        # Auto GPU assignment based on model VRAM estimate
+        # Auto GPU assignment based on model VRAM estimate.
+        # If the profile explicitly sets cuda_devices, respect it — the user
+        # knows which card(s) they want.  Only auto-assign when unset.
         ctx_size = int(profile.params.get("--ctx-size", profile.params.get("--n-gpu-layers") or 8192))
         vram_gb = estimate_model_vram(profile.model, ctx_size=ctx_size)
-        cuda_list, tensor_split = auto_assign_gpu(vram_gb)
-        profile.cuda_devices = cuda_list
 
-        # Enforce: strip --tensor-split if single GPU, add it if dual
-        if tensor_split is None:
-            profile.params.pop("--tensor-split", None)
+        if profile.cuda_devices:
+            # Profile specified explicit GPU(s) — derive tensor-split from count
+            cuda_list = profile.cuda_devices
+            if len(cuda_list) >= 2:
+                tensor_split = profile.params.get("--tensor-split", "1,1")
+            else:
+                tensor_split = None
+                profile.params.pop("--tensor-split", None)
         else:
-            profile.params["--tensor-split"] = tensor_split
+            cuda_list, tensor_split = auto_assign_gpu(vram_gb)
+            profile.cuda_devices = cuda_list
 
-        # KV cache strategy: single-GPU models may spill KV into host RAM;
-        # dual-GPU (tensor-split) models keep the KV cache pinned to the GPUs.
-        # An explicit user KV flag wins over the auto decision.
+            # Enforce: strip --tensor-split if single GPU, add it if dual
+            if tensor_split is None:
+                profile.params.pop("--tensor-split", None)
+            else:
+                profile.params["--tensor-split"] = tensor_split
+
+        # KV cache strategy: all models use --kv-offload (GPU-first, spill
+        # to RAM only when there isn't enough VRAM).  This prevents OOM on
+        # dual-GPU when the model + KV cache exceeds available VRAM, while
+        # still keeping KV on GPU when there's room.  An explicit user KV
+        # flag (--no-kv-offload or --kv-offload in profile params) wins.
         profile.kv_offload = _explicit_kv_offload(profile.params)
         if profile.kv_offload is None:
-            profile.kv_offload = False if tensor_split else True
+            profile.kv_offload = True
 
         if vram_gb > 0:
             print(f"  Estimated VRAM: {vram_gb:.1f} GB → GPU{'s' if len(cuda_list) > 1 else ''}: {','.join(cuda_list)}")
-        print(f"  KV cache: {'pinned to GPU(s)' if not profile.kv_offload else 'may spill to RAM'}")
+        print(f"  KV cache: {'GPU-first (spill to RAM when needed)' if profile.kv_offload else 'pinned to GPU(s)'}")
 
         if profile.dflash2 and find_dflash_addon(profile.model):
             print("  DFlash2 spec-draft addon: enabled")

@@ -1,4 +1,4 @@
---ctx-size: '32768'
+--ctx-size: '65536'
 --flash-attn: 'on'
 --repeat-penalty: '1.1'
 --temp: '1.0'
@@ -10,3 +10,4 @@ cuda_devices:
 - '1'
 description: "Dagger Qwen3.6 27B Q6_K_L (peculiar-ragdoll) \u2014 dual GPU, KV pinned"
 model: peculiar-ragdoll/Dagger-Qwen3.6-27B-GGUF:Q6_K_L
+kv_offload: true

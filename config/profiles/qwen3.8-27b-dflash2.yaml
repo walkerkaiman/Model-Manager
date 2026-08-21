@@ -1,4 +1,4 @@
---ctx-size: '32768'
+--ctx-size: '65536'
 --flash-attn: 'on'
 --repeat-penalty: '1.1'
 --temp: '1.0'
@@ -12,3 +12,4 @@ description: "Qwen3.8 27B Q5_K_L + DFlash2 spec-draft \u2014 dual GPU, runs unde
   \ the DFlash2 build binary"
 dflash2: true
 model: bartowski/Qwen3.8-27B-GGUF:Q5_K_L
+kv_offload: true

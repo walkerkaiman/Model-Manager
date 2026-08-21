@@ -1,3 +1,4 @@
+--ctx-size: '65536'
 --flash-attn: 'on'
 --n-gpu-layers: all
 --repeat-penalty: '1.1'
@@ -10,3 +11,4 @@ cuda_devices:
 - '1'
 description: Qwen3.6 35B A3B dual GPU
 model: HauhauCS/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive:Q6_K_P
+kv_offload: true

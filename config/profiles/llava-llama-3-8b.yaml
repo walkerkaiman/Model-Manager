@@ -1,4 +1,4 @@
---ctx-size: '32768'
+--ctx-size: '65536'
 --flash-attn: 'on'
 --gpu-layers: '999'
 --repeat-penalty: '1.1'
@@ -9,3 +9,4 @@ cuda_devices:
 - '0'
 description: LLaVA Llama 3 8B vision model
 model: xtuner/llava-llama-3-8b-v1_1-gguf:F16
+kv_offload: true

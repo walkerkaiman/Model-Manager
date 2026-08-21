@@ -2,7 +2,7 @@ llama_bin: /home/linuxbrew/.linuxbrew/bin/llama
 # Standalone llama-server from the local DFlash2 build. Anything using the
 # Qwen3.8 DFlash2 spec-draft addon launches under this binary (no 'serve'
 # subcommand) instead of the system llama.
-dflash2_bin: /home/kaiman/Documents/Llama.cpp/llama.cpp/build/bin/llama-server
+dflash2_bin: /home/kaiman/Documents/Llama.cpp/llama-server
 host: 127.0.0.1
 port: 8080
 hf_cache_dir: /home/kaiman/.cache/huggingface

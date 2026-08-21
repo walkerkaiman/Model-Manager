@@ -9,5 +9,7 @@ cuda_devices:
 - '0'
 - '1'
 description: "Qwen3.8 27B Q6_K_XL (unsloth) \u2014 primary local LLM, dual GPU, 256K\
-  \ ctx"
+  \ ctx, DFlash2 enabled"
 model: unsloth/Qwen3.8-27B-GGUF:Q6_K_XL
+kv_offload: true
+dflash2: true

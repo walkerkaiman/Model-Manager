@@ -1,3 +1,4 @@
+--ctx-size: '65536'
 --flash-attn: 'on'
 --repeat-penalty: '1.1'
 --temp: '1.0'
@@ -7,3 +8,4 @@ cuda_devices:
 - '0'
 description: Qwen2.5 Coder 7B
 model: Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q5_K_M
+kv_offload: true

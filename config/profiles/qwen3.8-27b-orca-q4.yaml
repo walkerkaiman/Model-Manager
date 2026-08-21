@@ -1,11 +1,14 @@
---ctx-size: '32768'
+--ctx-size: '65536'
 --flash-attn: 'on'
 --repeat-penalty: '1.1'
 --temp: '1.0'
+--tensor-split: 1,1
 --top-k: '20'
 --top-p: '0.95'
 cuda_devices:
 - '0'
-description: "Qwen3.8 27B OrcaRouter Q4_K_M (chimingw) \u2014 single GPU, KV spill\
-  \ allowed"
+- '1'
+description: "Qwen3.8 27B OrcaRouter Q4_K_M (chimingw) \u2014 dual GPU, KV pinned, DFlash2 enabled"
 model: chimingw/Qwen3.8-27B-Uncensored-OrcaRouter-GGUF:Q4_K_M
+kv_offload: true
+dflash2: true
