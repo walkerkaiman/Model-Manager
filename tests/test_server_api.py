@@ -85,10 +85,10 @@ def test_api_gpus_shape(client):
     resp = client.get("/api/gpus")
     assert resp.status_code == 200
     data = resp.json()
-    assert set(data.keys()) == {"gpus", "history"}
+    assert set(data.keys()) == {"gpus", "history", "kv_summary"}
     assert len(data["gpus"]) == 2
     g = data["gpus"][0]
-    for key in ("index", "name", "total_gb", "free_gb", "util_pct", "temp_c"):
+    for key in ("index", "name", "total_gb", "free_gb", "util_pct", "temp_c", "kv_cache_gb"):
         assert key in g, f"missing key {key}"
 
 
@@ -124,10 +124,19 @@ def test_index_serves_dashboard(client):
 
 
 def test_index_matches_static_file(client):
-    from model_manager_server import STATIC_DIR
+    """Served HTML is index.html with ?v=<mtime+size> tokens added to the asset
+    tags — content identical otherwise, and the tokens must be present so a
+    browser edit-then-reload always fetches fresh CSS/JS."""
+    from model_manager_server import STATIC_DIR, _asset_ver
     served = client.get("/").text
     on_disk = (STATIC_DIR / "index.html").read_text()
-    assert served == on_disk
+    for name in ("styles.css", "app.js"):
+        assert f"/static/{name}?v={_asset_ver(name)}" in served
+        assert f"/static/{name}?" not in on_disk  # disk file stays unversioned
+    # Strip the version tokens and it must equal the on-disk source byte-for-byte.
+    import re as _re
+    stripped = _re.sub(r"\?v=\d+", "", served)
+    assert stripped == on_disk
 
 
 @pytest.mark.parametrize("path", ["app.js", "styles.css"])
@@ -146,3 +155,65 @@ def test_existing_api_still_works(client):
     assert client.get("/api/profiles").status_code == 200
     assert client.get("/api/config").status_code == 200
     assert client.get("/api/categories").status_code == 200
+
+
+# -- KV cache allocation ------------------------------------------------------
+
+def test_api_gpus_carries_kv_summary_and_per_gpu(client, monkeypatch):
+    # Fake a running state so running_kv_allocation() has something to read.
+    import json
+    import model_manager as mm_mod
+    import model_manager_server as srv
+
+    state = {
+        "pid": 999,
+        "profile": "kvtest",
+        "task": None,
+        "model": "bartowski/Qwen3.8-27B-GGUF:Q5_K_L",
+        "cuda_devices": ["0", "1"],
+        "params": {"-c": "131072"},
+        "started_at": "2026-08-24T00:00:00Z",
+    }
+    (mm_mod.PROJECT_ROOT / ".llama-server-state.json").write_text(json.dumps(state))
+    (mm_mod.PROJECT_ROOT / ".llama-server-pid").write_text("999")
+    # The PID isn't a real process; pretend it's running for the allocation math.
+    monkeypatch.setattr(srv.mm, "is_running", lambda: True)
+
+    try:
+        data = client.get("/api/gpus").json()
+        assert "kv_summary" in data
+        kv = data["kv_summary"]
+        assert kv is not None
+        assert kv["model"] == "bartowski/Qwen3.8-27B-GGUF:Q5_K_L"
+        assert kv["ctx_size"] == 131072
+        # Per-GPU KV should be written onto each card.
+        assert data["gpus"][0]["kv_cache_gb"] >= 0
+        assert data["gpus"][1]["kv_cache_gb"] >= 0
+        # Total allocated > 0 and the spill math holds (on-GPU + RAM = total).
+        assert kv["kv_total_gb"] > 0
+        assert kv["kv_on_gpu_gb"] + kv["kv_ram_gb"] == pytest.approx(kv["kv_total_gb"])
+    finally:
+        (mm_mod.PROJECT_ROOT / ".llama-server-state.json").unlink(missing_ok=True)
+        (mm_mod.PROJECT_ROOT / ".llama-server-pid").unlink(missing_ok=True)
+
+
+def test_profile_endpoints_carry_kv_cache_gb(client, tmp_path, monkeypatch):
+    import yaml
+    import model_manager as mm_mod
+
+    profile_dir = mm_mod.PROFILES_DIR
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    (profile_dir / "kvprof.yaml").write_text(yaml.safe_dump({
+        "name": "kvprof",
+        "model": "bartowski/Qwen3.8-27B-GGUF:Q5_K_L",
+        "cuda_devices": ["0"],
+        "params": {"--ctx-size": "131072"},  # kv-offload default → 0 (RAM)
+    }))
+    try:
+        profiles = client.get("/api/profiles").json()["profiles"]
+        kvprof = next(p for p in profiles if p["name"] == "kvprof")
+        assert "kv_cache_gb" in kvprof
+        # default kv-offload → KV spills to RAM → reported as 0
+        assert kvprof["kv_cache_gb"] == 0
+    finally:
+        (profile_dir / "kvprof.yaml").unlink(missing_ok=True)

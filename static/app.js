@@ -159,10 +159,18 @@ function renderProfileTable() {
     // divided across this profile's GPUs. Fall back to name-parsing only when
     // an older backend doesn't send the field yet.
     var est = (typeof p.vram_est_gb_per_gpu === "number") ? p.vram_est_gb_per_gpu : estimateFromName(p.model);
+    // KV cache for this profile's model at its own ctx size. A "0" means it
+    // spills to RAM (default); "off" = not pinned to GPU; a GB figure means
+    // --no-kv-offload keeps it on the cards.
+    var kv = p.kv_cache_gb;
+    var kvCell = (typeof kv === "number")
+      ? (kv > 0 ? esc(fmtGb(kv)) : '<span class="tag tag-off">RAM</span>')
+      : "–";
     return '<tr data-profile="' + esc(p.name) + '" class="' + active + '">' +
       '<td class="td-profile">' + esc(p.name) + "</td>" +
       '<td class="td-model" title="' + esc(p.model || "") + '">' + esc(modelName) + "</td>" +
       '<td class="td-vram">' + (est ? est.toFixed(1) + " GB" : "–") + "</td>" +
+      '<td class="td-kv">' + kvCell + "</td>" +
       "<td>" + gpuTag + "</td>" +
       "<td>" + dflash + "</td>" +
       '<td class="col-action"><button class="btn-mini" type="button">Select</button></td>' +
@@ -214,15 +222,49 @@ function renderGpus() {
   if (none) none.hidden = true;
   grid.innerHTML = state.gpus.map(function (g) {
     var used = Math.max(0, g.total_gb - g.free_gb);
-    var pctUsed = g.total_gb ? (used / g.total_gb) * 100 : 0;
+    // Stacked VRAM breakdown of what physically holds the card's memory:
+    //   weights  (purple) — llama-server minus its KV cache slice
+    //   kv       (teal)   — estimated KV portion on this card
+    //   other    (blue)   — desktop/browser/other processes, from nvidia-smi
+    var hasBreakdown = (typeof g.weights_gb === "number");
+    var weightsGb = hasBreakdown ? Math.max(0, g.weights_gb) : Math.max(0, used - ((typeof g.kv_cache_gb === "number") ? g.kv_cache_gb : 0));
+    var kv = (typeof g.kv_cache_gb === "number") ? Math.max(0, g.kv_cache_gb) : 0;
+    if (!hasBreakdown) {
+      // Older API / no process table: attribute the whole used span minus KV
+      // to weights so the bar still sums correctly.
+      weightsGb = Math.min(weightsGb, Math.max(0, used - kv));
+    }
+    var otherGb = hasBreakdown ? Math.max(0, used - g.weights_gb - kv) : 0;
+    var pctW = g.total_gb ? (weightsGb / g.total_gb) * 100 : 0;
+    var pctKV = g.total_gb ? (kv / g.total_gb) * 100 : 0;
+    var pctO = g.total_gb ? (otherGb / g.total_gb) * 100 : 0;
+    // Guard against rounding drift pushing the stack past 100%.
+    if (pctW + pctKV + pctO > 100) {
+      var f = 100 / (pctW + pctKV + pctO);
+      pctW *= f; pctKV *= f; pctO *= f;
+    }
     var short = g.name.replace("NVIDIA GeForce ", "").replace("NVIDIA ", "");
+    var kvLabel = kv > 0
+      ? '<div class="gpu-vram-sub" style="color:var(--accent-teal)">+ ' + kv.toFixed(1) + " GB KV cache</div>"
+      : "";
     return '<div class="gpu-card" data-gpu="' + g.index + '">' +
       '<div class="gpu-head"><span class="gpu-name">' + esc(short) + '</span>' +
       '<span class="gpu-idx">GPU ' + g.index + "</span></div>" +
       "<div>" +
       '<span class="gpu-vram-big">' + used.toFixed(1) + '<span style="font-size:13px;font-weight:500;color:var(--text-muted)"> GB used</span></span>' +
       '<div class="gpu-vram-sub">of ' + g.total_gb.toFixed(0) + " GB · " + g.free_gb.toFixed(1) + " GB free</div>" +
-      '<div class="meter" style="margin-top:8px"><div class="meter-fill vram" style="width:' + pctUsed.toFixed(1) + '%"></div></div>' +
+      kvLabel +
+      (hasBreakdown && (weightsGb > 0.05 || otherGb > 0.05)
+        ? '<div class="gpu-vram-sub" style="font-size:11px">' +
+            weightsGb.toFixed(1) + " GB weights" +
+            (otherGb > 0.05 ? ' · ' + otherGb.toFixed(1) + " GB other" : "") +
+          "</div>"
+        : "") +
+      '<div class="meter meter-vram" style="margin-top:8px">' +
+        '<div class="meter-fill vram" style="left:0;width:' + pctW.toFixed(2) + '%"></div>' +
+        (pctKV > 0.05 ? '<div class="meter-fill vram-kv" style="left:' + pctW.toFixed(2) + '%;width:' + pctKV.toFixed(2) + '%"></div>' : "") +
+        (pctO > 0.1 ? '<div class="meter-fill vram-other" style="left:' + (pctW + pctKV).toFixed(2) + '%;width:' + pctO.toFixed(2) + '%"></div>' : "") +
+      "</div>" +
       "</div>" +
       '<div class="gpu-stat-row">' +
       '<div class="gpu-stat"><div class="gpu-stat-label"><span>Utilization</span><span class="gpu-stat-value">' + g.util_pct + '%</span></div>' +

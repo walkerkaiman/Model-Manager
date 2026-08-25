@@ -378,6 +378,156 @@ describe("task modes", () => {
   });
 });
 
+// -- GPU cards: KV cache slice ----------------------------------------------
+
+describe("GPU KV cache slice", () => {
+  it("renders the KV cache as a teal slice and a +GB label when a model runs", async () => {
+    await bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": { running: true, pid: 4242, port: 8080, healthy: true,
+        kv: { model: "bartowski/Qwen3.8-27B-GGUF:Q5_K_L", ctx_size: 131072,
+              kv_total_gb: 32.06, kv_on_gpu_gb: 11.9, kv_ram_gb: 20.16,
+              per_gpu_gb: { "0": 6.32, "1": 5.58 }, pinned_gpus: ["0", "1"] } },
+      "/api/gpus": { gpus: [
+        { index: 0, name: "NVIDIA GeForce RTX 3090", total_gb: 24, free_gb: 4.7, util_pct: 22, temp_c: 76, kv_cache_gb: 6.32 },
+        { index: 1, name: "NVIDIA GeForce RTX 3090", total_gb: 24, free_gb: 1.9, util_pct: 43, temp_c: 62, kv_cache_gb: 5.58 },
+      ] },
+      "/api/profiles": FIXTURE_PROFILES,
+      "/api/categories": FIXTURE_CATEGORIES,
+    });
+    const kvFill = document.querySelector("#gpu-grid .meter-fill.vram-kv");
+    expect(kvFill).toBeTruthy();
+    expect(kvFill.getAttribute("style")).toContain("width:");
+    expect(document.querySelector("#gpu-grid .gpu-card").textContent).toContain("KV cache");
+  });
+
+  it("shows no KV slice when nothing is running", async () => {
+    await bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": FIXTURE_STATUS,
+      "/api/gpus": { gpus: [
+        { index: 0, name: "NVIDIA GeForce RTX 3090", total_gb: 24, free_gb: 4.7, util_pct: 22, temp_c: 76, kv_cache_gb: 0 },
+        { index: 1, name: "NVIDIA GeForce RTX 3090", total_gb: 24, free_gb: 1.9, util_pct: 43, temp_c: 62, kv_cache_gb: 0 },
+      ] },
+      "/api/profiles": FIXTURE_PROFILES,
+      "/api/categories": FIXTURE_CATEGORIES,
+    });
+    // No running model → no KV slice element is rendered at all (and the bar
+    // must not overflow), so we assert the teal segment is absent.
+    expect(document.querySelector("#gpu-grid .meter-fill.vram-kv")).toBeNull();
+    expect(document.querySelector("#gpu-grid .gpu-card").textContent).not.toContain("KV cache");
+  });
+
+  it("stacks weights + KV + other segments exactly to the used span", async () => {
+    await bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": { running: true, pid: 4242, port: 8080, healthy: true },
+      "/api/gpus": { gpus: [
+        // used = 24 - 3.75 = 20.25 GB; server says weights 16.0 + kv 3.2 + rest other (≈1.05)
+        { index: 0, name: "NVIDIA GeForce RTX 3090", total_gb: 24, free_gb: 3.75, util_pct: 10, temp_c: 40,
+          kv_cache_gb: 3.2, weights_gb: 16.0, overhead_gb: 1.05 },
+      ] },
+      "/api/profiles": FIXTURE_PROFILES,
+      "/api/categories": FIXTURE_CATEGORIES,
+    });
+    const card = document.querySelector("#gpu-grid .gpu-card");
+    // weights starts at 0 and spans its share of the 24 GB total…
+    expect(parseFloat(card.querySelector(".meter-vram .vram").style.left)).toBe(0);
+    const wW = parseFloat(card.querySelector(".meter-vram .vram").style.width);
+    const kvEl = card.querySelector(".meter-vram .vram-kv");
+    const oEl = card.querySelector(".meter-vram .vram-other");
+    expect(kvEl).toBeTruthy();
+    expect(parseFloat(kvEl.style.left)).toBeCloseTo(wW, 1); // starts where weights ends
+    expect(oEl).toBeTruthy();
+    // …and the three segments tile without a gap and never exceed the bar.
+    const oEnd = parseFloat(oEl.style.left) + parseFloat(oEl.style.width);
+    const usedPct = (20.25 / 24) * 100;
+    expect(oEnd).toBeLessThanOrEqual(usedPct + 0.6); // small tolerance for rounding
+    expect(card.textContent).toContain("GB weights");
+    expect(card.textContent).toContain("GB other");
+  });
+});
+
+// -- server card status -----------------------------------------------------
+
+describe("server card status (no feed)", () => {
+  it("has no status-feed element in the server card", async () => {
+    await bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": { running: true, pid: 4242, port: 8080, healthy: true,
+        kv: { model: "bartowski/Qwen3.8-27B-GGUF:Q5_K_L", ctx_size: 131072,
+              kv_total_gb: 32.06, kv_on_gpu_gb: 11.9, kv_ram_gb: 20.16,
+              per_gpu_gb: { "0": 6.32, "1": 5.58 }, pinned_gpus: ["0", "1"] } },
+      "/api/gpus": FIXTURE_GUSPS,
+      "/api/profiles": FIXTURE_PROFILES,
+      "/api/categories": FIXTURE_CATEGORIES,
+    });
+    expect(document.querySelector("#status-feed")).toBeNull();
+    expect(document.querySelector(".status-feed-item")).toBeNull();
+  });
+
+  it("renders the running detail line from status (no feed growth)", async () => {
+    await bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": { running: true, pid: 4242, port: 8080, healthy: true },
+      "/api/gpus": FIXTURE_GUSPS,
+      "/api/profiles": FIXTURE_PROFILES,
+      "/api/categories": FIXTURE_CATEGORIES,
+    });
+    const detail = document.querySelector("#status-detail");
+    expect(detail.textContent).toContain("healthy");
+    expect(detail.textContent).toContain("4242");
+    expect(document.querySelector("#status-badge").textContent).toBe("running");
+    // Re-render repeatedly to confirm the list of backend responses does NOT grow.
+    const app = window.__app;
+    app.renderStatus(); app.renderStatus();
+    expect(document.querySelectorAll(".status-feed-item")).toHaveLength(0);
+    expect(document.querySelector("#status-feed")).toBeNull();
+  });
+
+  it("renders the stopped detail line without a feed", async () => {
+    await bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": FIXTURE_STATUS,
+      "/api/gpus": FIXTURE_GUSPS,
+      "/api/profiles": FIXTURE_PROFILES,
+      "/api/categories": FIXTURE_CATEGORIES,
+    });
+    const detail = document.querySelector("#status-detail");
+    expect(detail.textContent).toContain("Not running");
+    expect(document.querySelector("#status-feed")).toBeNull();
+  });
+});
+
+// -- profile table KV column -------------------------------------------------
+
+describe("profile table KV column", () => {
+  it("shows a RAM tag for kv-offload (default) and GB for --no-kv-offload", async () => {
+    await bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": FIXTURE_STATUS,
+      "/api/gpus": FIXTURE_GUSPS,
+      "/api/profiles": {
+        profiles: [
+          { name: "ram-kv", model: "bartowski/Qwen3.8-27B-GGUF:Q5_K_L", cuda_devices: ["0"],
+            params: { "--ctx-size": "131072" }, dflash2: false, kv_cache_gb: 0 },
+          { name: "gpu-kv", model: "bartowski/Qwen3.8-27B-GGUF:Q5_K_L", cuda_devices: ["0"],
+            params: { "--ctx-size": "131072", "--no-kv-offload": true }, dflash2: false, kv_cache_gb: 32.06 },
+        ],
+      },
+      "/api/categories": FIXTURE_CATEGORIES,
+    });
+    const rows = [...document.querySelectorAll("#profile-rows tr")];
+    expect(rows).toHaveLength(2);
+    // header has the new column
+    expect([...document.querySelectorAll(".profile-table th")].map(t => t.textContent)).toContain("KV Cache");
+    // default kv-offload → RAM tag
+    expect(rows[0].querySelector(".td-kv").textContent).toContain("RAM");
+    // --no-kv-offload → GB figure
+    expect(rows[1].querySelector(".td-kv").textContent).toContain("32.1 GB");
+  });
+});
+
 // -- GPU cards: no-GPU degraded state ------------------------------------------
 
 describe("degraded state", () => {

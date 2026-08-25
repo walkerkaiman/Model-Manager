@@ -157,6 +157,72 @@ def _query_gpu_vram() -> list[tuple[int, float]]:
         return [(0, DUAL_GPU_THRESHOLD_GB), (1, DUAL_GPU_THRESHOLD_GB)]
 
 
+def query_gpu_memory_breakdown() -> dict:
+    """Per-GPU VRAM split from nvidia-smi compute-apps, by card index.
+
+    Returns {gpu_index_str: {"model_gb": float, "system_gb": float}} where
+    model_gb is memory held by llama-server processes (weights + KV — the KV
+    part is separated downstream from the ctx estimate) and system_gb is
+    everything else on that card (desktop, browsers, other apps).
+
+    Returns {} when nvidia-smi / the compute-apps query fails.
+    """
+    def _pid_is_llama(pid_s: str) -> bool:
+        try:
+            with open(f"/proc/{pid_s}/cmdline", "rb") as f:
+                cmdline = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+        except (OSError, IOError):
+            return False
+        for a in cmdline:
+            base = os.path.basename(a)
+            # direct exec (argv[0] is the binary), and bash -c scripts that
+            # invoke it by name
+            if "llama-server" in base or ("llama-server --port" in a):
+                return True
+        return False
+
+    try:
+        idx_by_uuid = {}
+        out2 = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=index,uuid", "--format=csv,noheader"],
+            stderr=subprocess.DEVNULL, timeout=10,
+        )
+        for line in out2.decode().strip().splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) == 2:
+                idx_by_uuid[parts[1]] = int(parts[0])
+
+        apps_out = subprocess.check_output(
+            ["nvidia-smi",
+             "--query-compute-apps=gpu_uuid,pid,used_memory",
+             "--format=csv,noheader,nounits"],
+            stderr=subprocess.DEVNULL, timeout=10,
+        )
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return {}
+
+    result: dict = {}
+    for line in apps_out.decode().strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) != 3:
+            continue
+        uuid_s, pid_s, mem_s = parts[0], parts[1], parts[2]
+        gpu_idx = idx_by_uuid.get(uuid_s)
+        if gpu_idx is None:
+            continue
+        try:
+            mb = float(mem_s)
+        except ValueError:
+            continue
+        key = str(gpu_idx)
+        slot = result.setdefault(key, {"model_gb": 0.0, "system_gb": 0.0})
+        if _pid_is_llama(pid_s):
+            slot["model_gb"] += mb / 1024.0
+        else:
+            slot["system_gb"] += mb / 1024.0
+    return result
+
+
 def query_gpus() -> list[dict]:
     """Return live per-GPU stats from nvidia-smi.
 
@@ -704,6 +770,174 @@ class ModelManager:
             except IOError:
                 pass
 
+    # -- External (out-of-band) llama-server adoption --------------------------
+    # A server can serve our port without us launching it — e.g. a manual
+    # shell script from ~/Desktop or another terminal. Until we adopt it, the
+    # dashboard reports "stopped" and no KV allocation even though the model
+    # is clearly occupying VRAM.
+
+    def _has_live_managed(self) -> bool:
+        """True if our PID file names a process that is actually alive."""
+        pid = self._read_pid()
+        return pid is not None and self.is_running()
+
+    @staticmethod
+    def _cmdline_is_llama_server(args: list[str]) -> bool:
+        """Heuristic: does this /proc cmdline belong to a llama-server process?
+
+        The llama-server binary is argv[0] in every launch shape we care about —
+        direct exec, `bash -c 'exec llama-server ...'`, or a wrapper script's
+        child (which appears as its own /proc entry). Wrapper scripts that
+        merely spawn+wait show up as the child, so no script-content probing.
+        """
+        return bool(args) and "llama-server" in os.path.basename(args[0])
+
+    def _find_external_llama_server(self) -> Optional[int]:
+        """Return the PID of a llama-server serving OUR port, or None.
+
+        A server on any other port (e.g. one launched before we knew about it,
+        or a different tool's instance) is deliberately NOT adopted — adopting
+        it would let us manage/stop a process we have no business touching.
+        """
+        target_pid = self._read_pid()
+        try:
+            pids = [p for p in os.listdir("/proc") if p.isdigit()]
+        except OSError:
+            return None
+        want_port = str(self.port)
+        for pid_s in sorted(pids, key=int):
+            pid = int(pid_s)
+            if pid == target_pid or pid == os.getpid():
+                continue
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    args = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+            except (OSError, IOError):
+                continue  # process vanished — /proc entry is gone
+            if not self._cmdline_is_llama_server(args):
+                continue
+            # Find "--port" anywhere AFTER the binary token: argv may carry an
+            # incidental positional (a script path in some launch shapes) before
+            # the real flags begin.
+            for i, a in enumerate(args[1:], start=1):
+                if a == "--port":
+                    port_val = args[i + 1] if i + 1 < len(args) else ""
+                    if port_val == want_port:
+                        return pid
+                    break  # first --port wins; it's the server's listen port
+        return None
+
+    def _adopt_external_if_present(self) -> bool:
+        """Adopt an out-of-band llama-server serving our port, best-effort.
+
+        Rewrites the PID file to it and (re)builds the launch snapshot from
+        its cmdline so status()/running_kv_allocation() stay accurate.
+        Returns True when a new server was adopted; False otherwise. Safe to
+        call repeatedly — once adopted, _has_live_managed() is True.
+        """
+        if self._has_live_managed():
+            return False
+
+        # Clear the stale trail of whatever we stopped tracking (dead PID left
+        # behind by a launch that died, e.g. port already occupied).
+        if self.pid_file.exists() and not self.is_running():
+            self._clear_pid()
+            self._clear_state()
+
+        pid = self._find_external_llama_server()
+        if pid is None:
+            return False
+
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                args = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+        except (OSError, IOError):
+            return False
+
+        # Identify the server's flag region in its cmdline:
+        #   bash -c '... llama-server ...'  → flags begin after "bash","-c"
+        #   bash <script.sh>                → first token that looks like a flag
+        #                                     (scripts may have VAR=... lines first)
+        #   direct exec                     → argv[0] is the binary path, flags from 1
+        parse_from = 1
+        if os.path.basename(args[0]) in ("bash", "sh") and len(args) > 2:
+            # `bash -c '...'` → flags are embedded in the command string; but a
+            # real launch execs the binary, so its child is what we adopt. If we
+            # DO land on a bash entry (rare), start after "-c" and look for the
+            # first real flag token inside the string.
+            parse_from = 3
+            for j, tok in enumerate(args):
+                if tok == "-hf" or (tok.startswith("--")) \
+                        or (tok.startswith("-") and len(tok) > 1 and not tok[1].isdigit()):
+                    parse_from = j
+                    break
+
+        params: dict[str, Any] = {}
+        model_id: Optional[str] = None
+        i = parse_from
+        while i < len(args):
+            a = args[i]
+            if a == "-hf" and i + 1 < len(args):
+                model_id = args[i + 1]
+                i += 2
+                continue
+            # llama-server positional model path (GGUF file argument)
+            if not a.startswith("-") and a.endswith(".gguf"):
+                if model_id is None:
+                    model_id = os.path.basename(a)
+                i += 1
+                continue
+            # --key value / -c 262144 style flags. Store under BOTH the raw
+            # form (e.g. "-c") and canonical long form ("--ctx-size" when the
+            # registry knows it), so consumers reading either shape hit.
+            if a.startswith("-"):
+                flag = a[2:] if a.startswith("--") else a[1:]
+                nxt = args[i + 1] if i + 1 < len(args) else None
+                val: Any = True
+                consumed = i + 1
+                if nxt is not None and not nxt.startswith("-"):
+                    val, consumed = nxt, i + 2
+                params.setdefault(a, val)          # raw form (-c / --tensor-split)
+                long_form = "--" + flag if a.startswith("--") else None
+                if long_form is None:              # short form: resolve canonical
+                    pdef = param_registry.by_short(f"-{flag}") \
+                        if hasattr(param_registry, "by_short") else None
+                    plf = getattr(pdef, "primary_long_flag", "") or ""
+                    long_form = plf if plf.startswith("--") else "--" + flag
+                params.setdefault(long_form, val)  # canonical --long form
+                i = consumed
+            else:
+                i += 1
+
+        if model_id is None:
+            return False  # can't estimate KV without a model — don't adopt blindly
+
+        # Reconstruct cuda_devices: the split entry COUNT = number of pinned
+        # cards (entries are weights, e.g. "1,1"); card indices follow the
+        # launch() rule — all visible GPUs lowest-first for a dual split,
+        # GPU 0 when no split is present.
+        ts = params.get("tensor-split") or params.get("--tensor-split")
+        if ts and "," in str(ts):
+            n_split = len([s for s in str(ts).split(",") if s.strip()])
+            cuda_devices = [str(g["index"]) for g in query_gpus()][:n_split] or None
+        else:
+            cuda_devices = None
+        if not cuda_devices:
+            cuda_devices = [str(g["index"]) for g in query_gpus()] or ["0"]
+
+        self._write_pid(pid)
+        self._write_state({
+            "pid": pid,
+            "profile": "external",
+            "task": None,
+            "model": model_id,
+            "cuda_devices": [str(d) for d in cuda_devices],
+            "params": {k: v for k, v in params.items() if not str(k).startswith("--")},
+            "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        })
+        print(f"  Adopted externally launched llama-server (PID: {pid}, model: {model_id})")
+        return True
+
     def is_running(self) -> bool:
         """Check if a llama serve instance is currently running."""
         pid = self._read_pid()
@@ -721,6 +955,12 @@ class ModelManager:
         Returns:
             Dict with keys: running, pid, port, healthy, profile
         """
+        # If nothing we manage is alive but a llama-server serves our port
+        # from outside (manual script launch), adopt it so task/KV state
+        # stays accurate instead of silently reporting "stopped".
+        if not self._has_live_managed():
+            self._adopt_external_if_present()
+
         pid = self._read_pid()
         running = False
         healthy = False
@@ -754,6 +994,75 @@ class ModelManager:
             "task": (state or {}).get("task"),
             "profile": (state or {}).get("profile"),
             "params": (state or {}).get("params") or {},
+            "kv": self.running_kv_allocation() if running else None,
+        }
+
+    def running_kv_allocation(self) -> Optional[dict]:
+        """Estimate the KV-cache VRAM the running server allocated.
+
+        Derived from the write-once launch snapshot (model + ctx size + the
+        GPUs it pinned + the resolved kv-offload intent). Returns None when
+        nothing is running or the snapshot is missing.
+
+        KV is *GPU-first*: it occupies free VRAM after the weights land,
+        and only the portion that doesn't fit spills to host RAM. So:
+
+            on_gpu_per_card = max(0, min(kv_total, free_after_weights_per_card))
+            ram_spilled      = max(0, kv_total - sum(on_gpu_per_card))
+
+        Where free_after_weights_per_card is read live from nvidia-smi, so
+        this tracks the real spill/fit as VRAM fills. When kv-offload is
+        explicitly disabled (--no-kv-offload) we still report the same
+        estimate — a GPU-first build can't be forced to pin KV, and the
+        estimate already reflects what lands on the cards.
+        """
+        # No live managed process: if an external server holds our port, adopt
+        # it first so the /api/gpus path also gets accurate per-card slices.
+        # (No-op when a live managed process exists — see _adopt_external_if_present.)
+        if not self.is_running():
+            self._adopt_external_if_present()
+
+        if not self.is_running():
+            return None
+        state = self._read_state()
+        if not state:
+            return None
+
+        params = state.get("params") or {}
+        model = state.get("model")
+        if not model:
+            return None
+
+        raw_ctx = str(params.get("--ctx-size") or params.get("-c") or "").strip()
+        ctx_size = int(raw_ctx) if raw_ctx.isdigit() else 8192
+
+        kv_total = _estimate_kv_cache_gb(model, ctx_size=ctx_size)
+
+        cuda_devices = [str(d) for d in (state.get("cuda_devices") or [])]
+        if not cuda_devices:
+            cuda_devices = [str(g["index"]) for g in query_gpus()] or ["0"]
+
+        # Live free VRAM per pinned card (to check KV fit / spill).
+        gpus = query_gpus()
+        free_by_index = {str(g["index"]): g["free_gb"] for g in gpus}
+        total_by_index = {str(g["index"]): g["total_gb"] for g in gpus}
+
+        on_gpu = {}
+        for idx in cuda_devices:
+            cap = (free_by_index.get(idx) or 0.0)
+            on_gpu[idx] = max(0.0, min(kv_total, cap))
+
+        on_gpu_total = sum(on_gpu.values())
+        ram_spilled = max(0.0, kv_total - on_gpu_total)
+
+        return {
+            "model": model,
+            "ctx_size": ctx_size,
+            "kv_total_gb": round(kv_total, 2),
+            "kv_on_gpu_gb": round(on_gpu_total, 2),
+            "kv_ram_gb": round(ram_spilled, 2),
+            "per_gpu_gb": {idx: round(on_gpu.get(idx, 0.0), 2) for idx in cuda_devices},
+            "pinned_gpus": cuda_devices,
         }
 
     def _check_port_responds(self, timeout: float = 2.0) -> bool:
@@ -792,6 +1101,9 @@ class ModelManager:
         with a tasks: section REQUIRE a task (ValueError otherwise); a task
         on a profile without one is also a ValueError (symmetric contract).
         """
+        # Adopt an out-of-band server first — otherwise we'd report "not
+        # running" and double-launch on top of the port it already holds.
+        self._adopt_external_if_present()
         if self.is_running():
             pid = self._read_pid()
             print(f"llama serve is already running (PID: {pid})")

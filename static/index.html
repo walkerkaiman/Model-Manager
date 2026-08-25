@@ -31,6 +31,7 @@
                 <th>Profile</th>
                 <th>Model</th>
                 <th>Est. VRAM</th>
+                <th>KV Cache</th>
                 <th>GPU</th>
                 <th>DFlash2</th>
                 <th class="col-action"></th>
@@ -73,8 +74,9 @@
         <div class="card-head">
           <h2>GPUs</h2>
           <div class="legend">
-            <span class="legend-item"><i class="dot" style="background:var(--accent-1)"></i>utilization</span>
-            <span class="legend-item"><i class="dot" style="background:var(--accent-2)"></i>temp</span>
+            <span class="legend-item"><i class="dot" style="background:var(--accent-purple)"></i>weights</span>
+            <span class="legend-item"><i class="dot" style="background:var(--accent-teal)"></i>KV cache</span>
+            <span class="legend-item"><i class="dot" style="background:var(--accent-blue)"></i>other processes</span>
           </div>
         </div>
         <div class="gpu-grid" id="gpu-grid"></div>

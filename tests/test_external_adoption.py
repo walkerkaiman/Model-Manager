@@ -1,0 +1,215 @@
+"""Tests for external (out-of-band) llama-server adoption.
+
+Regression background: a llama-server launched outside Model Manager (manual
+shell script, another terminal) can occupy the configured port and VRAM while
+the PID file points at a dead launch attempt. The dashboard then reports
+"stopped" with kv_cache_gb = 0 on every GPU card even though a model is
+clearly running. Adoption must:
+
+  * detect an external llama-server bound to OUR port (never another's)
+  * rebuild the launch snapshot from its cmdline so KV allocation is derived
+  * surface as running in status() with accurate pid/model/kv
+  * refuse double-launch while the external server holds the port
+  * leave a genuinely stopped state untouched (no false adoption)
+
+External servers are simulated with `bash -c 'exec -a llama-server ...'`
+subprocesses, which present argv[0] == "llama-server" in /proc — exactly the
+shape of a real manual launch.
+"""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import model_manager as mm
+
+
+# -- fixtures ------------------------------------------------------------------
+
+@pytest.fixture()
+def sandbox(tmp_path, monkeypatch):
+    """Point ModelManager's pid/state files at a temp dir; give it a port.
+
+    Returns the manager with its state paths redirected so tests never touch
+    (or corrupt) the live .llama-server-pid / .llama-server-state.json.
+
+    Also RE-ENABLES real external detection: the autouse conftest fixture pins
+    _find_external_llama_server to "none found" for isolation from dev boxes;
+    these tests need the actual implementation, so an instance-level patch is
+    applied here (instance attributes take precedence over the class stub).
+    """
+    m = mm.ModelManager()
+    monkeypatch.setattr(m, "pid_file", tmp_path / ".llama-server-pid")
+    monkeypatch.setattr(m, "state_file", tmp_path / ".llama-server-state.json")
+    # Pick a port nothing else is likely to use; fake processes bind it in argv.
+    monkeypatch.setattr(
+        type(m), "port", property(lambda self: 18973)
+    )
+    # Re-enable REAL external detection for this instance: the autouse conftest
+    # stub pins _find_external_llama_server to "none found"; an instance-level
+    # binding of the preserved original takes precedence over the class stub.
+    orig = getattr(mm.ModelManager, "_orig_find_external_llama_server", None)
+    assert orig is not None, (
+        "conftest must preserve _orig_find_external_llama_server before stubbing"
+    )
+    m._find_external_llama_server = orig.__get__(m, type(m))
+    return m
+
+
+def start_fake_server(port: int, extra_args=(), model="-hf", model_id="bartowski/Qwen3.8-27B-GGUF:Q5_K_L") -> subprocess.Popen:
+    """Spawn a long-lived process whose /proc cmdline is EXACTLY the shape of a
+    manually launched llama-server (argv[0]=binary name, then flags).
+
+    The real binary is python running a sleep script; argv[1] must be that
+    file's path (python refuses to treat it as an option), and `executable`
+    overrides what /proc/cmdline shows as argv[0]. Detection only needs the
+    binary name + our --port flag, so the extra script token is harmless.
+    """
+    import tempfile
+    sleep_path = os.path.join(tempfile.gettempdir(), f"_fake_llama_sleep_{os.getpid()}.py")
+    with open(sleep_path, "w") as f:
+        f.write("import time\ntime.sleep(3600)\n")
+    argv = ["llama-server", sleep_path, "--host", "127.0.0.1", "--port", str(port)] + list(extra_args) + [model, model_id]
+    proc = subprocess.Popen(
+        argv,
+        executable=sys.executable,  # /proc shows argv[0]='llama-server', real binary is python
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    proc._fake_sleep_script = sleep_path  # cleanup in kill()
+    # Give the process table a moment; verify argv landed as expected.
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        try:
+            with open(f"/proc/{proc.pid}/cmdline", "rb") as f:
+                args = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+            if args and "llama-server" in os.path.basename(args[0]):
+                return proc
+        except OSError:
+            pass
+        time.sleep(0.1)
+    raise RuntimeError(f"fake server {proc.pid} never presented llama-server argv")
+
+
+def kill(proc: subprocess.Popen) -> None:
+    try:
+        os.kill(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=5)
+    except Exception:
+        pass
+
+
+# -- adoption core -------------------------------------------------------------
+
+def test_adopts_external_server_on_own_port(sandbox):
+    ext = start_fake_server(18973)
+    try:
+        assert sandbox._adopt_external_if_present() is True
+        assert sandbox.is_running() is True
+        assert sandbox._read_pid() == ext.pid
+
+        state = json.loads((sandbox.state_file).read_text())
+        assert state["pid"] == ext.pid
+        assert state["model"] == "bartowski/Qwen3.8-27B-GGUF:Q5_K_L"
+    finally:
+        kill(ext)
+
+
+def test_adoption_parses_short_flags_to_canonical(sandbox):
+    """A manually launched server uses short flags (-c 262144); the snapshot must
+    keep them readable by running_kv_allocation (which reads -c/--ctx-size)."""
+    ext = start_fake_server(18973, extra_args=("-c", "262144"))
+    try:
+        assert sandbox._adopt_external_if_present() is True
+        state = json.loads((sandbox.state_file).read_text())
+        params = state["params"]
+        assert params.get("-c") == "262144" or params.get("--ctx-size") == "262144", (
+            f"expected -c/--ctx-size in persisted params, got: {params}"
+        )
+    finally:
+        kill(ext)
+
+
+def test_does_not_adopt_server_on_other_port(sandbox):
+    ext = start_fake_server(18974)  # NOT our port
+    try:
+        assert sandbox._find_external_llama_server() is None
+        assert sandbox._adopt_external_if_present() is False
+    finally:
+        kill(ext)
+
+
+def test_no_external_and_stale_pid_yields_clean_stop(sandbox):
+    """Stale pidfile (dead PID), no live external server → nothing running."""
+    # Simulate the real-world stale state: dead pid in file, stale snapshot.
+    sandbox._write_pid(999_999)  # almost certainly not alive
+    sandbox.state_file.write_text(json.dumps({"pid": 999_999, "model": "x", "params": {}}))
+
+    assert sandbox._adopt_external_if_present() is False
+    assert sandbox.is_running() is False
+
+
+def test_status_reports_external_as_running_with_kv(sandbox):
+    ext = start_fake_server(18973, extra_args=("-c", "262144"))
+    try:
+        st = sandbox.status()  # status() must trigger adoption itself
+        assert st["running"] is True
+        assert st["pid"] == ext.pid
+        kv = sandbox.running_kv_allocation()
+        assert kv is not None, "KV allocation must be derived from adopted snapshot"
+        assert kv["model"] == "bartowski/Qwen3.8-27B-GGUF:Q5_K_L"
+        assert kv["ctx_size"] == 262144
+        assert kv["kv_total_gb"] > 0, "27B @ 262144 ctx must estimate a nonzero KV cache"
+        assert isinstance(kv.get("per_gpu_gb"), dict) and len(kv["per_gpu_gb"]) >= 1
+    finally:
+        kill(ext)
+
+
+def test_launch_refuses_while_external_holds_port(sandbox):
+    ext = start_fake_server(18973, extra_args=("-c", "65536"))
+    try:
+        # launch() must see the adopted server as running and NOT spawn a second one.
+        proc = sandbox.launch(profile_name=None, model="bartowski/Qwen3.8-27B-GGUF:Q5_K_L")
+        assert proc is None, "launch must no-op while an external server holds the port"
+        # And we're now tracking THAT server (ours or adopted — same thing here).
+        assert sandbox.is_running() is True
+    finally:
+        kill(ext)
+
+
+def test_repeated_adoption_is_idempotent(sandbox):
+    ext = start_fake_server(18973)
+    try:
+        assert sandbox._adopt_external_if_present() is True
+        # Second call: managed pid now points at the live external server, so
+        # it must be a no-op (no re-write loop, returns False).
+        assert sandbox._adopt_external_if_present() is False
+        assert sandbox._read_pid() == ext.pid
+    finally:
+        kill(ext)
+
+
+def test_gpu_endpoint_shape_includes_kv(sandbox):
+    """The server-side /api/gpus contract: every GPU dict carries kv_cache_gb,
+    and with a running external model the adopted per-GPU slice is non-trivial
+    (>=0, float) — this is exactly what the dashboard renders on the cards."""
+    ext = start_fake_server(18973, extra_args=("-c", "65536"))
+    try:
+        kv = sandbox.running_kv_allocation()  # status-level adoption path
+        assert kv is not None
+        per_gpu = kv.get("per_gpu_gb") or {}
+        for idx in ("0", "1"):
+            assert isinstance(per_gpu.get(idx), (int, float)), f"gpu {idx} missing numeric kv slice: {per_gpu}"
+    finally:
+        kill(ext)

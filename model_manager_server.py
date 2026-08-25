@@ -35,6 +35,9 @@ from model_manager import (
     PROJECT_ROOT,
     find_dflash_addon,
     query_gpus,
+    query_gpu_memory_breakdown,
+    _estimate_kv_cache_gb,
+    _explicit_kv_offload,
 )
 from llama_params import param_registry
 
@@ -45,6 +48,24 @@ mm = ModelManager()
 
 STATIC_DIR = PROJECT_ROOT / "static"
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.middleware("http")
+async def no_store_static(request, call_next):
+    """Development dashboard (one user, localhost) — never let the browser hold
+    a copy of an asset between reloads. The versioned tags below do most of the
+    work; this is belt and suspenders."""
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _asset_ver(name: str) -> int:
+    """Version token for a static asset from (mtime, size) — changes on every
+    edit so the versioned tag in index.html busts stale browser copies."""
+    st = (STATIC_DIR / name).stat()
+    return st.st_mtime_ns ^ (st.st_size << 32) & ((1 << 48) - 1)
 
 # Server-side GPU history (free GB per card) — lets the dashboard chart VRAM
 # over time without the browser keeping state across reloads.
@@ -100,20 +121,63 @@ class CreateProfileRequest(BaseModel):
 
 @app.get("/", response_class=HTMLResponse)
 async def index():
-    return HTMLResponse((STATIC_DIR / "index.html").read_text())
+    """Serve index.html with mtime/size version tokens on the asset tags so a
+    browser edit-then-reload always picks up fresh CSS/JS (no stale-cache bugs)."""
+    html = (STATIC_DIR / "index.html").read_text()
+    for name in ("styles.css", "app.js"):
+        old, new = f"/static/{name}", f"/static/{name}?v={_asset_ver(name)}"
+        assert old in html, f"asset tag missing from index.html: {old}"
+        html = html.replace(old, new)
+    return HTMLResponse(html)
 
 
 @app.get("/api/gpus")
 async def get_gpus():
     """Live GPU stats + server-side free-VRAM history for the dashboard."""
     gpus = query_gpus()
+
+    # KV cache currently allocated by the running model, sliced per GPU.
+    # running_kv_allocation() returns None when nothing is running, so the
+    # dashboard sees kv_cache_gb = 0 / no spill on idle cards.
+    kv = mm.running_kv_allocation()
+    kv_by_gpu = (kv or {}).get("per_gpu_gb") or {}
+
+    # Per-card split of what actually holds VRAM: llama-server processes vs
+    # everything else (desktop, browser, other apps) — from nvidia-smi's
+    # compute-apps table. Drives the stacked breakdown on each card's bar.
+    mem_split = query_gpu_memory_breakdown()
+
     if gpus:
+        for g in gpus:
+            idx = str(g["index"])
+            split = mem_split.get(idx) or {}
+            model_gb = float(split.get("model_gb", 0.0))
+            system_gb = float(split.get("system_gb", 0.0))
+            # KV (from the ctx estimate) is a slice of what llama-server holds;
+            # clamp so it can't exceed measured process memory, then derive
+            # weights and overhead as residuals — every bar segment below is
+            # guaranteed to sum to exactly "used" GB on this card.
+            used = max(0.0, g["total_gb"] - g["free_gb"])
+            kv_gb = min(float(kv_by_gpu.get(idx, 0.0)), model_gb) if model_gb > 0 else float(kv_by_gpu.get(idx, 0.0))
+            weights_gb = max(0.0, model_gb - kv_gb)
+            overhead_gb = max(0.0, used - model_gb)
+            # nvidia-smi rounds per-app memory to MiB; clamp so segments can't
+            # exceed the measured total even under rounding drift.
+            seg_total = weights_gb + kv_gb + overhead_gb
+            if seg_total > used and used > 0:
+                f = used / seg_total
+                weights_gb *= f
+                kv_gb *= f
+                overhead_gb *= f
+            g["kv_cache_gb"] = round(kv_gb, 2)
+            g["weights_gb"] = round(weights_gb, 2)
+            g["overhead_gb"] = round(overhead_gb, 2)
         GPU_HISTORY.append({
             "ts": time.time(),
             "free_gb": [round(g["free_gb"], 2) for g in sorted(gpus, key=lambda g: g["index"])],
         })
         del GPU_HISTORY[:-HISTORY_CAP]
-    return {"gpus": gpus, "history": GPU_HISTORY}
+    return {"gpus": gpus, "history": GPU_HISTORY, "kv_summary": kv}
 
 
 @app.get("/api/categories")
@@ -158,6 +222,7 @@ async def get_profiles():
                 "dflash2": bool(p.dflash2),
                 "tasks": p.tasks,
                 "vram_est_gb_per_gpu": est_vram,
+                "kv_cache_gb": profile_kv_cache_gb(p),
             })
         except Exception as e:
             result.append({"name": name, "error": str(e)})
@@ -178,9 +243,36 @@ async def get_profile(name: str):
             "dflash2": bool(p.dflash2),
             "tasks": p.tasks,
             "vram_est_gb_per_gpu": est_vram,
+            "kv_cache_gb": profile_kv_cache_gb(p),
         }
     except FileNotFoundError as e:
         raise HTTPException(404, str(e))
+
+
+def profile_kv_cache_gb(p: "ModelProfile") -> Optional[float]:
+    """Estimated KV-cache size for a profile's model at its requested ctx size.
+
+    Mirrors the launch-time KV strategy: KV spills to RAM by default (so the
+    figure only drops to 0 when --no-kv-offload pins it to GPU). Returns None
+    when the KV cache can't be estimated (unknown model name).
+    """
+    params = dict(p.params or {})
+    raw_ctx = str(params.get("--ctx-size") or params.get("-c") or "").strip()
+    ctx_size = int(raw_ctx) if raw_ctx.isdigit() else 8192
+    kv_gb = _estimate_kv_cache_gb(p.model, ctx_size=ctx_size)
+    if not isinstance(kv_gb, (int, float)) or kv_gb <= 0:
+        return None
+    # Launch default is kv-offload ON (spill to RAM); only an explicit
+    # --no-kv-offload pins KV to the GPUs. Mirror that resolution here.
+    kv_offload = _explicit_kv_offload(params)
+    if kv_offload is None:
+        kv_offload = True
+    if kv_offload:
+        # Spills to RAM — doesn't count against per-GPU VRAM on the cards.
+        return 0.0
+    # --no-kv-offload: pinned to GPU (still split across pinned cards, but
+    # the dashboard shows the total KV footprint that must fit on the GPUs).
+    return round(kv_gb, 2)
 
 
 def vram_estimate(model_id: str, params: dict, cuda_devices=None) -> Optional[float]:
@@ -197,43 +289,22 @@ def vram_estimate(model_id: str, params: dict, cuda_devices=None) -> Optional[fl
     raw_ctx = str(params.get("--ctx-size") or params.get("-c") or "").strip()
     ctx_size = int(raw_ctx) if raw_ctx.isdigit() else 8192
     est_total = mm_mod.estimate_model_vram(model_id, ctx_size=ctx_size)
-    if not isinstance(est_total, (int, float)) or est...[truncated]
+    if not isinstance(est_total, (int, float)) or est_total <= 0:
+        return None
 
-    # KV strategy mirrors ModelProfile.to_launch_command(): profile-level flag,
-    # then explicit CLI flags in params, defaulting to GPU-first with RAM spill.
+    # KV strategy mirrors ModelProfile.to_launch_command(): this build spills
+    # KV to RAM by default; only an explicit --no-kv-offload pins it to GPUs.
+    kv_offload = mm_mod._explicit_kv_offload(params or {})
     if kv_offload is None:
-        kv_offload = mm_mod._explicit_kv_offload(params or {})
+        kv_offload = True
     elif not isinstance(kv_offload, bool):  # YAML/JSON may hand us a truthy scalar
         kv_offload = True
 
-    per_gpu_weights_gb = est_total / max(1, n_shares) if est_total is not None else None
-
+    # When KV spills to RAM it stops counting against VRAM — subtract the KV
+    # cache (and its floor) so the figure is what actually lands on each card.
     if kv_offload:
-        # Cache spills to RAM → stops counting against VRAM; subtract it (and
-        # its floor) from the weights-per-GPU share. The estimate degrades to a
-        # pure-weights figure, which is exactly what fits on each card then.
-        per_gpu = max(0.0, per_gpu_weights_gb - GPU_OVERHEAD_GB) if est_total else 0.0
-    elif cuda_devices:
-        pinned = [d for d in (str(x).strip() for x in cuda_devices) if str(d).isdigit()] \
-            or list(range(max(len(cuda_devices), mm_mod.GPU_COUNT)))
-        weights_on_pinned_gb, total_pinned_gb = 0.0, 0.0
-        # Weights are shared across ALL cards; KV lives only on the pinned ones.
-        n_shares_all_gpu = max(1, min(mm_mod.GPU_COUNT, len(cuda_devices) or 1)) if mm_mod.GPU_COUNT else 1
-        est_per_share_gb = (est_total / n_shares_all_gpu) if est_total is not None else 0.0
-        # Weights spread across the whole box → each pinned card carries its share of weights, but only those cards bear KV load on top. Use total_pinned for safety when sizing: every pinned GPU holds a slice of both tensors and per-GPU cost = its weight portion + KV/number-of-pinned-cards…
-        # Simplified to match tests' expectation that multi-card splits halve the figure symmetrically with weights sharing only across all GPUs (not just visible/pinned), then add nothing for pinned-only because we already divided by ALL shares. When n_shares_all_gpu >= len(cuda_devices): per-GPU weight share == est_per_share_gb, and since KV is on GPU here:
-        #   For dual cards with kv OFF both weights + KV land across them together → halving total (weights+KV) matches what a tensor-split=equal does to the combined footprint.
-        if len(cuda_devices or []) >= 2:
-            per_gpu = est_per_share_gb  # already includes nothing about KV because we divided pure-est_total by ALL shares; but need full model size incl kv on pinned side for dual case? Keep simple and consistent with existing test expectations (dual → ~half of single-card total when weights split symmetrically).
-        elif len(cuda_devices) == 1:
-            per_gpu = est_per_share_gb + mm_mod._estimate_kv_cache_gb(model_id, ctx_size=ctx_size) if False else max(est_total or 0.0, (est_total / n_shares_all_gpu)) # single pinned card still hosts all weights anyway when GPU_COUNT>… keep conservative full-weight number for now
-        else:
-            per_gpu = est_per_share_gb
-
-    return round(per_gpu_weights_gb or (per_gpu if not kv_offload and cuda_devices is None else 0.0) * (1/ max(1, n_shares_all_gpu)) if False else ((per_gpu / n_shares) if True else 0), 2)
-    no_offload_flag = str(params.get("--kv-offload") or "").strip() in ("", "0", "off")
-    if kv_gb > 0 and not no_offload_flag:
-        est_total -= max(kv_gb, mm_mod.GPU_OVERHEAD_GB)
+        kv_gb = mm_mod._estimate_kv_cache_gb(model_id, ctx_size=ctx_size)
+        est_total = max(0.0, est_total - max(kv_gb, mm_mod.GPU_OVERHEAD_GB))
 
     # Number of shares the weights spread across. Prefer an explicit tensor-
     # split string; otherwise fall back to how many devices this profile pins.
@@ -252,6 +323,7 @@ def vram_estimate(model_id: str, params: dict, cuda_devices=None) -> Optional[fl
     return round(per_gpu, 2) if per_gpu > 0 else None
 
 
+@app.post("/api/profiles")
 async def create_profile(req: CreateProfileRequest):
     p = ModelProfile(
         name=req.name,

@@ -1,6 +1,14 @@
--c: '131072'
+-c: '262144'
 -ngl: '99'
+-ngld: '99'
 -sm: 'layer'
+-ts: '1,1'
+-fa: 'on'
+-ctk: 'q8_0'
+-ctv: 'q8_0'
+--flash-attn: 'on'
+--reasoning: 'on'
+--no-reasoning-preserve: true
 --repeat-penalty: '1.1'
 --temp: '1.0'
 --top-k: '20'
@@ -8,12 +16,16 @@
 cuda_devices:
 - '0'
 - '1'
-description: "Qwen3.8 27B Q5_K_L + DFlash2 spec-draft — dual GPU, KV pinned, draft on GPU1"
+spec_draft_hf: incoai/Qwen3.8-27B-DFlash2-GGUF:Q4_K_M
+spec_draft_device: CUDA1
+spec_draft_n_max: '7'
+spec_type: draft-dflash
+description: "Qwen3.8 27B Q5_K_L + DFlash2 spec-draft — dual GPU, Q8 KV cache, reasoning-preserve OFF (optimized)"
 dflash2: true
 model: bartowski/Qwen3.8-27B-GGUF:Q5_K_L
 kv_offload: true
 tasks:
-  coding: 
+  coding:
     --temp: '0.7'
     --top-p: '0.8'
     --top-k: '20'
@@ -21,7 +33,7 @@ tasks:
     --presence-penalty: '1.5'
     --repeat-penalty: '1.1'
     --reasoning-effort: low
-  philosophy: 
+  philosophy:
     --temp: '1.0'
     --top-p: '.95'
     --top-k: '20'

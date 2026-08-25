@@ -17,6 +17,8 @@
   --accent-purple: #7C5CFC;   /* purple — buttons, active states */
   --accent-orange: #FF7243;
   --accent-yellow: #FFB800;
+  --accent-teal: #2DD4BF;     /* KV cache slice in the VRAM meter */
+  --accent-blue: #4C8DFF;     /* "other" processes slice in the VRAM meter */
   --accent-1: #7C5CFC;        /* utilization meter/legend · purple  */
   --accent-2: #FF7243;        /* temp meter/legend      · orange    */
 
@@ -57,6 +59,8 @@
   --text-faint: #9CA3AF;
   --status-idle: #6B7280;
   --status-idle-bg: rgba(107, 114, 128, 0.10);
+  --accent-teal: #0D9488;     /* KV cache slice on light bg */
+  --accent-blue: #2563EB;     /* "other" processes slice on light bg */
   --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.05), 0 4px 16px rgba(16, 24, 40, 0.04);
 }
 
@@ -117,7 +121,7 @@ input, select { font-family: inherit; }
 
 /* ═══════════════ Server card ═══════════════ */
 
-.legend { display: flex; align-items: center; gap: 14px; }
+.legend { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; row-gap: 6px; }
 .legend-item { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 
@@ -265,6 +269,29 @@ input::placeholder { color: var(--text-faint); }
 }
 .meter-fill.temp { background: var(--accent-2); }
 .meter-fill.vram { background: var(--accent-purple); }
+
+/* stacked VRAM meter: each segment is absolutely positioned; the frontend sets
+   exact left + width offsets so weights (purple) + KV cache (teal) + other
+   processes (blue) tile contiguously and sum to the measured used span. */
+.meter-vram { position: relative; }
+.meter-vram .meter-fill.vram,
+.meter-vram .meter-fill.vram-kv,
+.meter-vram .meter-fill.vram-other {
+  position: absolute; top: 0; bottom: 0; left: 0; border-radius: 0;
+}
+.meter-vram .meter-fill.vram { background: var(--accent-purple); opacity: 0.92; }
+.meter-vram .meter-fill.vram-kv { background: var(--accent-teal); }
+.meter-vram .meter-fill.vram-other { background: var(--accent-blue); opacity: 0.85; }
+
+.status-kv {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}
 
 .gpu-vram-big {
   font-size: 22px;
