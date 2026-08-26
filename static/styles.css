@@ -16,10 +16,10 @@
   /* brand accents · GPU meter + legend series */
   --accent-purple: #7C5CFC;   /* purple — buttons, active states */
   --accent-orange: #FF7243;
-  --accent-yellow: #FFB800;
+  --accent-yellow: #FFB800;   /* utilization meter · yellow */
   --accent-teal: #2DD4BF;     /* KV cache slice in the VRAM meter */
   --accent-blue: #4C8DFF;     /* "other" processes slice in the VRAM meter */
-  --accent-1: #7C5CFC;        /* utilization meter/legend · purple  */
+  --accent-1: #7C5CFC;        /* primary UI accent · purple */
   --accent-2: #FF7243;        /* temp meter/legend      · orange    */
 
   --status-success: #00D27A;
@@ -59,6 +59,7 @@
   --text-faint: #9CA3AF;
   --status-idle: #6B7280;
   --status-idle-bg: rgba(107, 114, 128, 0.10);
+  --accent-yellow: #E5A50A;   /* utilization meter on light bg */
   --accent-teal: #0D9488;     /* KV cache slice on light bg */
   --accent-blue: #2563EB;     /* "other" processes slice on light bg */
   --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.05), 0 4px 16px rgba(16, 24, 40, 0.04);
@@ -186,13 +187,12 @@ input::placeholder { color: var(--text-faint); }
   white-space: pre-wrap;
   word-break: break-all;
   min-height: 20px;
-  margin-bottom: 12px;
 }
 .cmd-preview:empty { display: none; }
 .cmd-preview .cmd-flag { color: var(--accent-yellow); }
 .cmd-preview .cmd-val { color: var(--text-primary); }
 
-.btn-row { display: flex; gap: 10px; }
+.btn-row { display: flex; gap: 10px; margin-top: 16px; }
 
 .btn {
   border: 1px solid transparent;
@@ -264,9 +264,10 @@ input::placeholder { color: var(--text-faint); }
 .meter-fill {
   height: 100%;
   border-radius: 3px;
-  background: var(--accent-1);
+  background: var(--border-soft);
   transition: width 400ms ease;
 }
+.meter-fill.util { background: var(--accent-yellow); }   /* utilization · yellow */
 .meter-fill.temp { background: var(--accent-2); }
 .meter-fill.vram { background: var(--accent-purple); }
 

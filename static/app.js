@@ -245,7 +245,7 @@ function renderGpus() {
     }
     var short = g.name.replace("NVIDIA GeForce ", "").replace("NVIDIA ", "");
     var kvLabel = kv > 0
-      ? '<div class="gpu-vram-sub" style="color:var(--accent-teal)">+ ' + kv.toFixed(1) + " GB KV cache</div>"
+      ? '<div class="gpu-vram-sub">+ ' + kv.toFixed(1) + " GB KV cache</div>"
       : "";
     return '<div class="gpu-card" data-gpu="' + g.index + '">' +
       '<div class="gpu-head"><span class="gpu-name">' + esc(short) + '</span>' +
@@ -268,7 +268,7 @@ function renderGpus() {
       "</div>" +
       '<div class="gpu-stat-row">' +
       '<div class="gpu-stat"><div class="gpu-stat-label"><span>Utilization</span><span class="gpu-stat-value">' + g.util_pct + '%</span></div>' +
-      '<div class="meter"><div class="meter-fill" style="width:' + g.util_pct + '%"></div></div></div>' +
+      '<div class="meter"><div class="meter-fill util" style="width:' + g.util_pct + '%"></div></div></div>' +
       '<div class="gpu-stat"><div class="gpu-stat-label"><span>Temp</span><span class="gpu-stat-value">' + g.temp_c + '°C</span></div>' +
       '<div class="meter"><div class="meter-fill temp" style="width:' + Math.min(100, g.temp_c - 30) + '%"></div></div></div>' +
       "</div></div>";
