@@ -1,0 +1,34 @@
+-c: '131072'
+-ngl: '99'
+-sm: layer
+--tensor-split: 1,1
+-fa: "on"
+-ctk: q8_0
+-ctv: q8_0
+--flash-attn: "on"
+--reasoning: "on"
+--no-reasoning-preserve: true
+--spec-draft-n-max: '7'
+--repeat-penalty: 1.1
+cuda_devices:
+- '0'
+- '1'
+description: "Qwen3.8 Flash-Next UD-IQ4_XS (unsloth) — 125B MoE, dual GPU + RAM offload (FA on, Q8 KV), coding profile mirrors Qwen 3.8"
+kv_offload: true
+model: unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ4_XS  # NOTE: UD-IQ4_XS files sit in a subfolder — -hf repo-tag form can't resolve; script uses -hff instead (v1 manual switch, manager profile support pending)
+tasks:
+  # Coding task mode — same values as qwen3.8-27b-dflash2 (no reasoning caps)
+  coding:
+    --temp: '0.7'
+    --top-p: '0.8'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '1.5'
+    --repeat-penalty: '1.1'
+  philosophy:
+    --temp: '1.0'
+    --top-p: '.95'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '0.0'
+    --repeat-penalty: '1.1'
