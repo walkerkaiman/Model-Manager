@@ -124,6 +124,7 @@ def serve(
     host: str = typer.Option(None, "--host", help="Host override"),
     dflash2: bool = typer.Option(False, "--dflash2/--no-dflash2", help="Enable DFlash2 spec-draft addon (if one is registered for this model)"),
     extra: Optional[List[str]] = typer.Option(None, "--extra", "-e", help="Extra params in form 'flag=value'"),
+    task: Optional[str] = typer.Option(None, "--task", "-t", help="Task mode from the profile's tasks: section (required when the profile declares tasks)."),
 ):
     """Launch a llama serve instance from a profile or inline model."""
     mm = get_mm()
@@ -177,6 +178,18 @@ def serve(
         print("Error: must specify either --profile or --model.")
         raise typer.Exit(1)
 
+    # When launching a profile that declares tasks but no --task was given,
+    # default to the first task so the documented one-shot command
+    # (`mm serve <profile>`) works exactly as it did before the task system.
+    if profile and not model and not task:
+        try:
+            _p = mm.load_profile(profile)
+            if _p.tasks:
+                task = sorted(_p.tasks)[0]
+                print(f"  No --task given; defaulting to '{task}' (first declared task).")
+        except Exception:
+            pass
+
     if profile and not model:
         # Load existing profile, apply overrides
         p = mm.load_profile(profile)
@@ -206,6 +219,7 @@ def serve(
         model=model,
         extra_params=extra_params,
         dflash2=dflash2 or bool(getattr(p, "dflash2", False)),
+        task=task,
     )
 
 

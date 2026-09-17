@@ -1,21 +1,24 @@
 -c: '131072'
--ngl: '99'
--sm: layer
---tensor-split: 1,1
+-ngl: auto
 -fa: "on"
 -ctk: q8_0
 -ctv: q8_0
---flash-attn: "on"
 --reasoning: "on"
 --no-reasoning-preserve: true
---spec-draft-n-max: '7'
---repeat-penalty: 1.1
+--repeat-penalty: '1.1'
 cuda_devices:
 - '0'
 - '1'
 description: "Qwen3.8 Flash-Next UD-IQ4_XS (unsloth) — 125B MoE, dual GPU + RAM offload (FA on, Q8 KV), coding profile mirrors Qwen 3.8"
 kv_offload: true
-model: unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ4_XS  # NOTE: UD-IQ4_XS files sit in a subfolder — -hf repo-tag form can't resolve; script uses -hff instead (v1 manual switch, manager profile support pending)
+# Qwen3.8-Flash-Next needs the qwen4exp arch — only builds at/after upstream c6824a9 know it;
+# route around both installed legacy builds (see /home/kaiman/Documents/Llama.cpp + brew 10360).
+bin: /home/kaiman/Documents/llama.cpp-qwen4exp/llama-server
+# UD-IQ4_XS shards live in a repo SUBFOLDER — the full "repo:subdir/shard-01.gguf" ref makes
+# to_command() emit -hf <repo> + -hff <subdir/shard-01.gguf> (shards 2-3 auto-follow).
+# -ngl auto (NOT 99): a pinned 99 defeats --fit's auto-placement → OOM (see .llama-server.log);
+# 'auto' lets fit put every layer that fits in VRAM and spill the rest to RAM/mmap.
+model: unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf
 tasks:
   # Coding task mode — same values as qwen3.8-27b-dflash2 (no reasoning caps)
   coding:

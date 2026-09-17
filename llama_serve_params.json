@@ -1,6 +1,6 @@
 {
   "llama_bin": "/home/linuxbrew/.linuxbrew/bin/llama",
-  "total_params": 255,
+  "total_params": 261,
   "categories": [
     "context",
     "cpu_threads",
@@ -359,9 +359,9 @@
       "long_flags": [
         "--flash-attn"
       ],
-      "arg_type": null,
-      "is_boolean": true,
-      "takes_value": false,
+      "arg_type": "[on|off|auto]",
+      "is_boolean": false,
+      "takes_value": true,
       "description": "set Flash Attention use ('on', 'off', or 'auto', default: 'auto')  (env: LLAMA_ARG_FLASH_ATTN)",
       "default": null,
       "env_var": "LLAMA_ARG_FLASH_ATTN",
@@ -405,9 +405,9 @@
       "long_flags": [
         "--rope-scaling"
       ],
-      "arg_type": null,
-      "is_boolean": true,
-      "takes_value": false,
+      "arg_type": "{none,linear,yarn}",
+      "is_boolean": false,
+      "takes_value": true,
       "description": "RoPE frequency scaling method, defaults to linear unless specified by  the model  (env: LLAMA_ARG_ROPE_SCALING_TYPE)",
       "default": null,
       "env_var": "LLAMA_ARG_ROPE_SCALING_TYPE",
@@ -631,7 +631,7 @@
       "arg_type": null,
       "is_boolean": true,
       "takes_value": false,
-      "description": "force system to keep model in RAM rather than swapping or compressing  (env: LLAMA_ARG_MLOCK)",
+      "description": "DEPRECATED in favor of `--load-mode`: force system to keep model in  RAM rather than swapping or compressing  (env: LLAMA_ARG_MLOCK)",
       "default": null,
       "env_var": "LLAMA_ARG_MLOCK",
       "category": "model_loading"
@@ -646,8 +646,8 @@
       "arg_type": null,
       "is_boolean": true,
       "takes_value": false,
-      "description": "whether to memory-map model. (if mmap disabled, slower load but may  reduce pageouts if not using mlock) (default: enabled)  (env: LLAMA_ARG_MMAP)",
-      "default": "enabled",
+      "description": "DEPRECATED in favor of `--load-mode`: whether to memory-map model. (if  mmap disabled, slower load but may reduce pageouts if not using mlock)  (env: LLAMA_ARG_MMAP)",
+      "default": null,
       "env_var": "LLAMA_ARG_MMAP",
       "category": "model_loading"
     },
@@ -664,9 +664,37 @@
       "arg_type": null,
       "is_boolean": true,
       "takes_value": false,
-      "description": "use DirectIO if available. (default: disabled)  (env: LLAMA_ARG_DIO)",
-      "default": "disabled",
+      "description": "DEPRECATED in favor of `--load-mode`: use DirectIO if available  (env: LLAMA_ARG_DIO)",
+      "default": null,
       "env_var": "LLAMA_ARG_DIO",
+      "category": "misc"
+    },
+    {
+      "primary_name": "load-mode",
+      "short_flags": [
+        "-lm"
+      ],
+      "long_flags": [
+        "--load-mode"
+      ],
+      "arg_type": "MODE",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "model loading mode (default: mmap)  - none: no special loading mode  - mmap: memory-map model (if mmap disabled, slower load but may reduce  pageouts if not using mlock)  - mlock: force system to keep model in RAM rather than swapping or  compressing  - mmap+mlock: mmap + force system to keep model in RAM rather than  swapping or compressing  - dio: use DirectIO if available",
+      "default": "mmap",
+      "env_var": null,
+      "category": "model_loading"
+    },
+    {
+      "primary_name": "",
+      "short_flags": [],
+      "long_flags": [],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "(env: LLAMA_ARG_LOAD_MODE)",
+      "default": null,
+      "env_var": "LLAMA_ARG_LOAD_MODE",
       "category": "misc"
     },
     {
@@ -786,9 +814,9 @@
       "long_flags": [
         "--split-mode"
       ],
-      "arg_type": null,
-      "is_boolean": true,
-      "takes_value": false,
+      "arg_type": "{none,layer,row,tensor}",
+      "is_boolean": false,
+      "takes_value": true,
       "description": "how to split the model across multiple GPUs, one of:  - none: use one GPU only  - layer (default): split layers and KV across GPUs (pipelined)  - row: split weight across GPUs by rows (parallelized)  - tensor: split weights and KV across GPUs (parallelized,  EXPERIMENTAL)  (env: LLAMA_ARG_SPLIT_MODE)",
       "default": null,
       "env_var": "LLAMA_ARG_SPLIT_MODE",
@@ -834,9 +862,9 @@
       "long_flags": [
         "--fit"
       ],
-      "arg_type": null,
-      "is_boolean": true,
-      "takes_value": false,
+      "arg_type": "[on|off]",
+      "is_boolean": false,
+      "takes_value": true,
       "description": "whether to adjust unset arguments to fit in device memory ('on' or  'off', default: 'on')  (env: LLAMA_ARG_FIT)",
       "default": null,
       "env_var": "LLAMA_ARG_FIT",
@@ -1097,39 +1125,6 @@
       "category": "model_loading"
     },
     {
-      "primary_name": "hf-repo-v",
-      "short_flags": [
-        "-hfv",
-        "-hfrv"
-      ],
-      "long_flags": [
-        "--hf-repo-v"
-      ],
-      "arg_type": "<user>/<model>[:quant]",
-      "is_boolean": false,
-      "takes_value": true,
-      "description": "Hugging Face model repository for the vocoder model (default: unused)  (env: LLAMA_ARG_HF_REPO_V)",
-      "default": "unused",
-      "env_var": "LLAMA_ARG_HF_REPO_V",
-      "category": "model_loading"
-    },
-    {
-      "primary_name": "hf-file-v",
-      "short_flags": [
-        "-hffv"
-      ],
-      "long_flags": [
-        "--hf-file-v"
-      ],
-      "arg_type": "FILE",
-      "is_boolean": false,
-      "takes_value": true,
-      "description": "Hugging Face model file for the vocoder model (default: unused)  (env: LLAMA_ARG_HF_FILE_V)",
-      "default": "unused",
-      "env_var": "LLAMA_ARG_HF_FILE_V",
-      "category": "model_loading"
-    },
-    {
       "primary_name": "hf-token",
       "short_flags": [
         "-hft"
@@ -1179,9 +1174,9 @@
       "long_flags": [
         "--log-colors"
       ],
-      "arg_type": null,
-      "is_boolean": true,
-      "takes_value": false,
+      "arg_type": "[on|off|auto]",
+      "is_boolean": false,
+      "takes_value": true,
       "description": "Set colored logging ('on', 'off', or 'auto', default: 'auto')  'auto' enables colors when output is to a terminal  (env: LLAMA_ARG_LOG_COLORS)",
       "default": null,
       "env_var": "LLAMA_ARG_LOG_COLORS",
@@ -1508,8 +1503,8 @@
       "arg_type": "N",
       "is_boolean": false,
       "takes_value": true,
-      "description": "last n tokens to consider for penalize (default: 64, 0 = disabled, -1  = ctx_size)",
-      "default": "64, 0 = disabled, -1  = ctx_size",
+      "description": "last n tokens to consider for penalize (default: 64, 0 = disabled)",
+      "default": "64, 0 = disabled",
       "env_var": null,
       "category": "sampling"
     },
@@ -1606,8 +1601,8 @@
       "arg_type": "N",
       "is_boolean": false,
       "takes_value": true,
-      "description": "set DRY penalty for the last n tokens (default: -1, 0 = disable, -1 =  context size)",
-      "default": "-1, 0 = disable, -1 =  context size",
+      "description": "set DRY penalty for the last n tokens (default: 64, 0 = disable)",
+      "default": "64, 0 = disable",
       "env_var": null,
       "category": "sampling"
     },
@@ -2219,7 +2214,7 @@
       "long_flags": [
         "--spec-type"
       ],
-      "arg_type": "none,draft-simple,draft-eagle3,draft-mtp,draft-dflash,ngram-simple,ngram-map-k,ngram-map-k4v,ngram-mod,ngram-cache",
+      "arg_type": "none,draft-simple,draft-eagle3,draft-mtp,draft-dflash,draft-dspark,ngram-simple,ngram-map-k,ngram-map-k4v,ngram-mod,ngram-cache",
       "is_boolean": false,
       "takes_value": true,
       "description": "comma-separated list of types of speculative decoding to use (default:  none)",
@@ -2747,9 +2742,9 @@
       "long_flags": [
         "--pooling"
       ],
-      "arg_type": null,
-      "is_boolean": true,
-      "takes_value": false,
+      "arg_type": "{none,mean,cls,last,rank}",
+      "is_boolean": false,
+      "takes_value": true,
       "description": "pooling type for embeddings, use model default if unspecified  (env: LLAMA_ARG_POOLING)",
       "default": null,
       "env_var": "LLAMA_ARG_POOLING",
@@ -2995,6 +2990,63 @@
       "category": "server"
     },
     {
+      "primary_name": "cors-origins",
+      "short_flags": [],
+      "long_flags": [
+        "--cors-origins"
+      ],
+      "arg_type": "ORIGINS",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "comma-separated list of allowed origins for CORS (default: *)  if set to special value 'localhost', reflect the Origin header only if  it is localhost  (env: LLAMA_ARG_CORS_ORIGINS)",
+      "default": "*",
+      "env_var": "LLAMA_ARG_CORS_ORIGINS",
+      "category": "server"
+    },
+    {
+      "primary_name": "cors-methods",
+      "short_flags": [],
+      "long_flags": [
+        "--cors-methods"
+      ],
+      "arg_type": "METHODS",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "comma-separated list of allowed methods for CORS (default: GET, POST,  DELETE, OPTIONS)  (env: LLAMA_ARG_CORS_METHODS)",
+      "default": "GET, POST,  DELETE, OPTIONS",
+      "env_var": "LLAMA_ARG_CORS_METHODS",
+      "category": "misc"
+    },
+    {
+      "primary_name": "cors-headers",
+      "short_flags": [],
+      "long_flags": [
+        "--cors-headers"
+      ],
+      "arg_type": "HEADERS",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "comma-separated list of allowed headers for CORS (default: *)  (env: LLAMA_ARG_CORS_HEADERS)",
+      "default": "*",
+      "env_var": "LLAMA_ARG_CORS_HEADERS",
+      "category": "misc"
+    },
+    {
+      "primary_name": "cors-credentials",
+      "short_flags": [],
+      "long_flags": [
+        "--cors-credentials",
+        "--no-cors-credentials"
+      ],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "whether to allow credentials for CORS (default: enabled)  note: if this is enabled and --cors-origins is set to * (default), the  Origin header will be echoed back, and credentials will always be  allowed  (env: LLAMA_ARG_CORS_CREDENTIALS)",
+      "default": "enabled",
+      "env_var": "LLAMA_ARG_CORS_CREDENTIALS",
+      "category": "misc"
+    },
+    {
       "primary_name": "api-prefix",
       "short_flags": [],
       "long_flags": [
@@ -3064,10 +3116,64 @@
       "arg_type": "TOOL1,TOOL2,...",
       "is_boolean": false,
       "takes_value": true,
-      "description": "experimental: whether to enable built-in tools for AI agents - do not  enable in untrusted environments (default: no tools)  specify \"all\" to enable all tools  available tools: read_file, file_glob_search, grep_search,  exec_shell_command, write_file, edit_file, get_datetime  (env: LLAMA_ARG_TOOLS)",
+      "description": "experimental: whether to enable built-in tools for AI agents - do not  enable in untrusted environments (default: no tools)  specify \"all\" to enable all tools  available tools: read_file, file_glob_search, grep_search,  exec_shell_command, write_file, edit_file, get_datetime, get_info  note: for security reasons, this will limit --cors-origins to  localhost by default  (env: LLAMA_ARG_TOOLS)",
       "default": "no tools",
       "env_var": "LLAMA_ARG_TOOLS",
+      "category": "server"
+    },
+    {
+      "primary_name": "tools-runtime",
+      "short_flags": [],
+      "long_flags": [
+        "--tools-runtime"
+      ],
+      "arg_type": "OPTION",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "experimental: run tools in a separate runtime environment (default:  none, use host environment)  available options:  'docker:<image>', 'podman:<image>': spin up a new container and reuse  it for all invocations, clean up on server exit  'docker-container:<id>', 'podman-container:<id>': use an existing  container by ID, won't stop on server exit  'ssh:<target>': run tools on a remote POSIX host over SSH, key-based  auth and a trusted host key are required",
+      "default": "none, use host environment",
+      "env_var": null,
+      "category": "server"
+    },
+    {
+      "primary_name": "",
+      "short_flags": [],
+      "long_flags": [],
+      "arg_type": null,
+      "is_boolean": true,
+      "takes_value": false,
+      "description": "(env: LLAMA_ARG_TOOLS_RUNTIME)",
+      "default": null,
+      "env_var": "LLAMA_ARG_TOOLS_RUNTIME",
       "category": "ui"
+    },
+    {
+      "primary_name": "mcp-servers-config",
+      "short_flags": [],
+      "long_flags": [
+        "--mcp-servers-config"
+      ],
+      "arg_type": "PATH",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "experimental: path to JSON file with MCP server definitions  (Cursor-compatible format) - do not enable in untrusted environments  (default: none)  note: for security reasons, this will limit --cors-origins to  localhost by default  (env: LLAMA_ARG_MCP_SERVERS_CONFIG)",
+      "default": "none",
+      "env_var": "LLAMA_ARG_MCP_SERVERS_CONFIG",
+      "category": "server"
+    },
+    {
+      "primary_name": "mcp-servers-json",
+      "short_flags": [],
+      "long_flags": [
+        "--mcp-servers-json"
+      ],
+      "arg_type": "JSON",
+      "is_boolean": false,
+      "takes_value": true,
+      "description": "experimental: inline JSON with MCP server definitions  (Cursor-compatible format) - do not enable in untrusted environments  (default: none)  note: for security reasons, this will limit --cors-origins to  localhost by default  (env: LLAMA_ARG_MCP_SERVERS_JSON)",
+      "default": "none",
+      "env_var": "LLAMA_ARG_MCP_SERVERS_JSON",
+      "category": "server"
     },
     {
       "primary_name": "agent",
@@ -3083,10 +3189,10 @@
       "arg_type": null,
       "is_boolean": true,
       "takes_value": false,
-      "description": "whether to enable CORS proxy and all built-in tools - do not enable in  untrusted environments (default: disabled)  (env: LLAMA_ARG_AGENT)",
+      "description": "whether to enable CORS proxy and all built-in tools - do not enable in  untrusted environments (default: disabled)  note: for security reasons, this will limit --cors-origins to  localhost by default  (env: LLAMA_ARG_AGENT)",
       "default": "disabled",
       "env_var": "LLAMA_ARG_AGENT",
-      "category": "ui"
+      "category": "server"
     },
     {
       "primary_name": "ui",
@@ -3443,9 +3549,9 @@
       "long_flags": [
         "--reasoning"
       ],
-      "arg_type": null,
-      "is_boolean": true,
-      "takes_value": false,
+      "arg_type": "[on|off|auto]",
+      "is_boolean": false,
+      "takes_value": true,
       "description": "Use reasoning/thinking in the chat ('on', 'off', or 'auto', default:  'auto' (detect from template))  (env: LLAMA_ARG_REASONING)",
       "default": null,
       "env_var": "LLAMA_ARG_REASONING",
@@ -3621,36 +3727,6 @@
       "default": null,
       "env_var": null,
       "category": "logging"
-    },
-    {
-      "primary_name": "model-vocoder",
-      "short_flags": [
-        "-mv"
-      ],
-      "long_flags": [
-        "--model-vocoder"
-      ],
-      "arg_type": "FNAME",
-      "is_boolean": false,
-      "takes_value": true,
-      "description": "vocoder model for audio generation (default: unused)",
-      "default": "unused",
-      "env_var": null,
-      "category": "model_loading"
-    },
-    {
-      "primary_name": "tts-use-guide-tokens",
-      "short_flags": [],
-      "long_flags": [
-        "--tts-use-guide-tokens"
-      ],
-      "arg_type": null,
-      "is_boolean": true,
-      "takes_value": false,
-      "description": "Use guide tokens to improve TTS word recall",
-      "default": null,
-      "env_var": null,
-      "category": "model_loading"
     },
     {
       "primary_name": "embd-gemma-default",

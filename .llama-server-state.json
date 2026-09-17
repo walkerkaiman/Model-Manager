@@ -1,0 +1,26 @@
+{
+  "pid": 232232,
+  "profile": "qwen3.8-flash-next",
+  "task": "coding",
+  "model": "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf",
+  "cuda_devices": [
+    "0",
+    "1"
+  ],
+  "params": {
+    "-c": "131072",
+    "-ngl": "auto",
+    "-fa": "on",
+    "-ctk": "q8_0",
+    "-ctv": "q8_0",
+    "--reasoning": "on",
+    "--no-reasoning-preserve": true,
+    "--repeat-penalty": "1.1",
+    "--temp": "0.7",
+    "--top-p": "0.8",
+    "--top-k": "20",
+    "--min-p": "0.0",
+    "--presence-penalty": "1.5"
+  },
+  "started_at": "2026-09-17T00:37:11Z"
+}

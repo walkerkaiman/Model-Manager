@@ -314,3 +314,48 @@ def test_api_profiles_expose_tasks():
             assert "tasks" in p, f"profile {name} missing tasks key"
     # the Qwen3.8 dflash2 profile has both modes
     assert set(by_name["qwen3.8-27b-dflash2"]["tasks"].keys()) == {"coding", "philosophy"}
+
+
+# -- CLI serve: must accept a --task (or default to the first) ----------------
+# Regression guard: every real profile gained a `tasks:` section, and the CLI
+# `serve` command originally had no --task option, so `mm serve <profile>`
+# hit ModelManager.launch() with task=None → ValueError "one must be selected"
+# and never launched. Bare `mm serve <profile>` must work again by defaulting
+# to the first declared task.
+
+from typer.testing import CliRunner  # noqa: E402
+
+import model_manager_cli as cli  # noqa: E402
+
+_runner = CliRunner()
+
+
+def _stub_launch(monkeypatch):
+    """Capture the task passed to ModelManager.launch() without spawning."""
+    captured = {}
+
+    def fake_launch(self, profile_name=None, model=None, extra_params=None,
+                    dflash2=False, background=True, task=None):
+        captured["task"] = task
+        captured["profile"] = profile_name
+        return None
+
+    monkeypatch.setattr(mm.ModelManager, "launch", fake_launch)
+    monkeypatch.setattr(mm.ModelManager, "is_running", lambda self: False)
+    return captured
+
+
+def test_cli_serve_defaults_to_first_task(monkeypatch):
+    captured = _stub_launch(monkeypatch)
+    # Load a real shipped profile so the default-task resolution has a source
+    # (qwen3.8-flash-next declares tasks: coding + philosophy).
+    result = _runner.invoke(cli.app, ["serve", "qwen3.8-flash-next"])
+    assert result.exit_code == 0, result.output
+    assert captured["task"] == "coding"  # first declared task
+
+
+def test_cli_serve_explicit_task(monkeypatch):
+    captured = _stub_launch(monkeypatch)
+    result = _runner.invoke(cli.app, ["serve", "qwen3.8-flash-next", "--task", "philosophy"])
+    assert result.exit_code == 0, result.output
+    assert captured["task"] == "philosophy"

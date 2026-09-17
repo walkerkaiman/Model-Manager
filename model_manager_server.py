@@ -220,6 +220,7 @@ async def get_profiles():
                 "description": p.description,
                 "params": p.params,
                 "dflash2": bool(p.dflash2),
+                "bin_override": getattr(p, "bin_override", None) or "",
                 "tasks": p.tasks,
                 "vram_est_gb_per_gpu": est_vram,
                 "kv_cache_gb": profile_kv_cache_gb(p),

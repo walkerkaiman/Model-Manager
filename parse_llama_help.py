@@ -204,11 +204,15 @@ def parse_flags_and_arg(flags_str: str) -> tuple[list, list, Optional[str], bool
         if not arg_type:
             arg_type = None
 
-    # Detect enum-like arg types that are actually boolean
+    # Detect enum-like arg types. These take a *value* (e.g. 'on'/'off'/'auto'),
+    # they are NOT bare boolean toggles — so mark takes_value=True and
+    # is_boolean=False. (Previously enum args were misclassified as bare
+    # booleans, which made to_command emit `--flash-attn` with no value and
+    # the binary then swallowed the next flag as its argument.)
     if arg_type:
         if _is_enum_arg_type(arg_type):
-            is_boolean = True
-            arg_type = None
+            is_boolean = False
+            # keep arg_type so to_command knows to emit `flag value`
         else:
             is_boolean = False
 

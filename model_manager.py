@@ -401,6 +401,7 @@ class ModelProfile:
     params: dict[str, Any] = field(default_factory=dict)
     description: str = ""
     dflash2: bool = False  # enable DFlash2 spec-draft addon if one exists for this model
+    bin_override: Optional[str] = None  # per-profile launch binary (absolute path), standalone llama-server form
     kv_offload: Optional[bool] = None  # None = auto (single→spill, dual→pin)
     # Task modes: {task_name: {flag: value}}. Each task maps raw llama.cpp
     # flags that merge on top of the base params at launch time. The profile
@@ -424,6 +425,7 @@ class ModelProfile:
         host = raw.pop("host", None)
         description = raw.pop("description", "")
         dflash2 = bool(raw.pop("dflash2", False))
+        bin_override_raw = raw.pop("bin", None) or ""
         kv_offload_raw = raw.pop("kv_offload", None)
         kv_offload = None if kv_offload_raw is None else bool(kv_offload_raw)
         # Task modes — {name: {raw_flag: value}}. Keys keep their raw form
@@ -451,6 +453,7 @@ class ModelProfile:
             params=params,
             description=description,
             dflash2=dflash2,
+            bin_override=(bin_override_raw or None),
             kv_offload=kv_offload,
             tasks=tasks,
         )
@@ -482,6 +485,8 @@ class ModelProfile:
         }
         if self.dflash2:
             data["dflash2"] = True
+        if self.bin_override:
+            data["bin"] = self.bin_override
         if self.kv_offload is not None:
             data["kv_offload"] = self.kv_offload
         if self.cuda_devices:
@@ -505,27 +510,35 @@ class ModelProfile:
     ) -> tuple[list[str], dict[str, str]]:
         """Build the llama serve command + env vars from this profile.
 
-        Binary routing: anything using the DFlash2 spec-draft addon MUST run
-        under the standalone DFlash2 build binary (invoked directly, with NO
-        'serve' subcommand). Every other model runs under the system llama
-        binary with the 'serve' subcommand.
+        Binary routing (in precedence order): per-profile `bin:` override →
+        DFlash2 addon build → system llama binary with 'serve' subcommand.
+        Anything invoked as a standalone llama-server gets NO 'serve' arg.
 
         Returns: (cmd_list, env_dict)
         """
         # Choose binary + whether the 'serve' subcommand is required.
         use_dflash = self.dflash2 and bool(find_dflash_addon(self.model))
-        if use_dflash and dflash2_bin:
+        if self.bin_override:  # explicit per-profile standalone llama-server
+            cmd = [self.bin_override]
+        elif use_dflash and dflash2_bin:
             cmd = [dflash2_bin]  # standalone llama-server — no 'serve'
         else:
             cmd = [llama_bin, "serve"]
 
-        # Add model via -hf (HuggingFace) or -m (local file)
+        # Add model via -hf (HuggingFace). Refs whose quant files sit in a
+        # SUBFOLDER of the repo ("repo:subdir/file.gguf" — e.g. unsloth) can't
+        # resolve with `-hf repo:QUANT`, so split them into bare `--hf-repo` +
+        # `--hf-file`. Shards download automatically from -hff's first shard.
         model = self.model
-        if model.startswith("hf:") or "/" in model and ":" in model:
-            # HF repo format: "repo:filename"
-            cmd.extend(["-hf", model])
-        else:
-            cmd.extend(["-hf", model])
+        if "/" in model and ":" in model:
+            ref_repo, _, tag = model.partition(":")
+            if "/" in tag:  # subfolder file path — needs explicit --hf-file
+                cmd.extend(["-hf", ref_repo])
+                cmd.extend(["-hff", tag.lstrip("/")])
+            else:
+                cmd.extend(["-hf", model])
+        else:  # local path or other ref form (incl. "repo" without a tag)
+            cmd.extend(["-m", model] if os.path.exists(model) else ["-hff", model])
 
         # Host and port (use profile value or defaults)
         host = self.host or default_host
@@ -564,7 +577,8 @@ class ModelProfile:
                 continue  # already emitted above as a bare flag
             param = param_registry.lookup(flag)
             if param is None:
-                # Unknown flag — pass through anyway (llama may support it)
+                # Unknown flag — pass through anyway (llama may support it).
+                # A bare boolean (True) becomes the flag; False is omitted.
                 if isinstance(value, bool):
                     if value:
                         cmd.append(flag)
@@ -573,15 +587,22 @@ class ModelProfile:
             elif param.takes_value:
                 cmd.extend([flag, str(value)])
             elif param.is_boolean:
-                if isinstance(value, bool):
-                    cmd.extend([flag, "true" if value else "false"])
-                elif isinstance(value, str):
-                    cmd.extend([flag, value])
-                elif value:
-                    cmd.append(flag)
+                # llama.cpp booleans are BARE flags: `--flag` enables,
+                # `--no-flag` disables. There is NO `--flag true`/`--flag false`
+                # form (the binary rejects it: "invalid argument: true").
+                # `--reasoning` is the one hybrid: its value is 'on'/'off'/'auto',
+                # so it takes a value even though the registry marks it boolean.
+                if flag == "--reasoning":
+                    cmd.extend([flag, str(value)])
+                else:
+                    enabled = (value is True) or (isinstance(value, str) and value.lower() not in ("false", "off", "no", "0"))
+                    cmd.append(flag if enabled else flag.replace("--", "--no-", 1))
 
-        # Build env vars
-        env = os.environ.copy()
+        # Build env vars — start from a clean base: inherited shell profiles can
+        # carry LD_LIBRARY_PATH entries that resolve this repo's libs to OLDER
+        # versions (e.g. brew llama.cpp before qwen4exp), silently downgrading
+        # any binary we spawn ("unknown model architecture" on newer models).
+        env = {k: v for k, v in os.environ.items() if not str(k).startswith("LD_LIBRARY")}
         if self.cuda_devices:
             env["CUDA_VISIBLE_DEVICES"] = ",".join(self.cuda_devices)
         if use_dflash:
