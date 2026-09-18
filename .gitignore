@@ -19,3 +19,7 @@ node_modules/
 
 # OS
 .DS_Store
+
+# Backups / runtime state
+*.bak*
+.llama-server-state.json
