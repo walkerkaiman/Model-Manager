@@ -247,6 +247,35 @@ input::placeholder { color: var(--text-faint); }
 
 .gpu-stat-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
 
+/* running-model line on GPU cards that are holding the live server's weights */
+.gpu-card.serving { border-color: color-mix(in srgb, var(--status-success) 45%, var(--border-soft)); }
+.gpu-model {
+  display: flex; align-items: center; gap: 7px; min-width: 0;
+  font-size: 13px; font-weight: 600; color: var(--status-success);
+}
+.gpu-model::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
+
+/* persistent loaded-model row in the server card */
+.loaded-model {
+  display: flex; align-items: baseline; gap: 10px; min-width: 0;
+  margin: 10px 0 4px; padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--status-success) 45%, var(--border-soft));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--status-success) 8%, transparent);
+}
+.loaded-model.starting {
+  border-color: color-mix(in srgb, var(--status-warning, #d9a441) 45%, var(--border-soft));
+  background: color-mix(in srgb, var(--status-warning, #d9a441) 8%, transparent);
+}
+.loaded-model-label {
+  font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--text-muted); flex-shrink: 0;
+}
+.loaded-model-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 14px; font-weight: 700; color: var(--text-strong, var(--text));
+}
+
 .gpu-stat { min-width: 0; }
 .gpu-stat-label {
   display: flex; justify-content: space-between; align-items: baseline;

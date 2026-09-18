@@ -469,7 +469,9 @@ describe("server card status (no feed)", () => {
   it("renders the running detail line from status (no feed growth)", async () => {
     await bootWith({
       "/api/config": FIXTURE_CONFIG,
-      "/api/status": { running: true, pid: 4242, port: 8080, healthy: true },
+      "/api/status": { running: true, pid: 4242, port: 8080, healthy: true,
+        model: "DavidAU/Qwen3.8-27B-TURBO-GGUF:Qwen3.8-27B-Q5_K_M.gguf",
+        profile: "qwen3.8-27b-turbo", task: "coding" },
       "/api/gpus": FIXTURE_GUSPS,
       "/api/profiles": FIXTURE_PROFILES,
       "/api/categories": FIXTURE_CATEGORIES,
@@ -483,6 +485,38 @@ describe("server card status (no feed)", () => {
     app.renderStatus(); app.renderStatus();
     expect(document.querySelectorAll(".status-feed-item")).toHaveLength(0);
     expect(document.querySelector("#status-feed")).toBeNull();
+  });
+
+  it("shows a persistent loaded-model row from status (survives page refresh)", async () => {
+    await bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": { running: true, pid: 4242, port: 8080, healthy: true,
+        model: "DavidAU/Qwen3.8-27B-TURBO-GGUF:Qwen3.8-27B-Q5_K_M.gguf",
+        profile: "qwen3.8-27b-turbo", task: "coding" },
+      "/api/gpus": FIXTURE_GUSPS,
+      "/api/profiles": FIXTURE_PROFILES,
+      "/api/categories": FIXTURE_CATEGORIES,
+    });
+    const row = document.querySelector("#loaded-model");
+    const name = document.querySelector("#loaded-model-name");
+    expect(row.hidden).toBe(false);
+    // Prefer the profile short-name over the raw HF id.
+    expect(name.textContent).toBe("qwen3.8-27b-turbo");
+    // Full id is kept as the hover title so the quantization stays discoverable.
+    expect(row.title).toContain("Q5_K_M.gguf");
+  });
+
+  it("hides the loaded-model row when the server is stopped", async () => {
+    await bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": FIXTURE_STATUS,
+      "/api/gpus": FIXTURE_GUSPS,
+      "/api/profiles": FIXTURE_PROFILES,
+      "/api/categories": FIXTURE_CATEGORIES,
+    });
+    const row = document.querySelector("#loaded-model");
+    expect(row.hidden).toBe(true);
+    expect(document.querySelector("#loaded-model-name").textContent).toBe("");
   });
 
   it("renders the stopped detail line without a feed", async () => {

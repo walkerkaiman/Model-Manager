@@ -187,6 +187,22 @@ function renderStatus() {
   var detail = $("#status-detail");
   if (!badge || !detail) return;
   var s = state.status;
+  // Persistent loaded-model row: always in sync with the live /api/status
+  // snapshot, so it stays correct across page refreshes and reconnects.
+  var lm = $("#loaded-model");
+  var lmName = $("#loaded-model-name");
+  if (lm && lmName) {
+    var runningModel = (s && s.running) ? shortModel(s.model || "", s.profile || "") : "";
+    lm.hidden = !runningModel;
+    if (runningModel) {
+      lmName.textContent = runningModel;
+      lm.title = s.model || runningModel;
+      lm.classList.toggle("starting", !s.healthy);
+    } else {
+      lmName.textContent = "";
+      lm.title = "";
+    }
+  }
   if (!s) {
     badge.textContent = "unknown";
     badge.className = "status-badge error";
@@ -200,14 +216,26 @@ function renderStatus() {
   } else if (s.healthy) {
     badge.textContent = "running";
     badge.className = "status-badge running";
+    var modelPart = s.model ? " · " + shortModel(s.model, s.profile || "") : "";
     var taskPart = s.task ? " · task " + s.task : "";
-    detail.textContent = "PID " + s.pid + " · :" + s.port + " · healthy" + taskPart;
+    detail.textContent = "PID " + s.pid + " · :" + s.port + " · healthy" + modelPart + taskPart;
   } else {
     badge.textContent = "starting";
     badge.className = "status-badge running";
+    var modelPart2 = s.model ? " · " + shortModel(s.model, s.profile || "") : "";
     var taskPart2 = s.task ? " · task " + s.task : "";
-    detail.textContent = "PID " + s.pid + " · :" + s.port + " · waiting for /health" + taskPart2;
+    detail.textContent = "PID " + s.pid + " · :" + s.port + " · waiting for /health" + modelPart2 + taskPart2;
   }
+}
+
+// Short display name for the running model: prefer the profile short-name,
+// else the last path segment of a HF-style id (repo/weight.gguf → weight.gguf).
+function shortModel(modelId, profile) {
+  if (!modelId && !profile) return "";
+  if (profile) return String(profile);
+  var m = String(modelId).split("/").pop();
+  var dot = m.lastIndexOf(".");
+  return dot > -1 ? m.slice(0, dot) : m;
 }
 
 function renderGpus() {
@@ -244,12 +272,19 @@ function renderGpus() {
       pctW *= f; pctKV *= f; pctO *= f;
     }
     var short = g.name.replace("NVIDIA GeForce ", "").replace("NVIDIA ", "");
+    // Which model this card is serving: the running snapshot's model, shown on
+    // every card that actually holds llama-server weights after a refresh.
+    var runModel = (state.status && state.status.running) ? shortModel(state.status.model || "", state.status.profile || "") : "";
+    var modelLabel = runModel && hasBreakdown && g.weights_gb > 0.05
+      ? '<div class="gpu-model">' + esc(runModel) + "</div>"
+      : "";
     var kvLabel = kv > 0
       ? '<div class="gpu-vram-sub">+ ' + kv.toFixed(1) + " GB KV cache</div>"
       : "";
-    return '<div class="gpu-card" data-gpu="' + g.index + '">' +
+    return '<div class="gpu-card' + ((runModel && hasBreakdown && g.weights_gb > 0.05) ? " serving" : "") + '" data-gpu="' + g.index + '">' +
       '<div class="gpu-head"><span class="gpu-name">' + esc(short) + '</span>' +
       '<span class="gpu-idx">GPU ' + g.index + "</span></div>" +
+      modelLabel + 
       "<div>" +
       '<span class="gpu-vram-big">' + used.toFixed(1) + '<span style="font-size:13px;font-weight:500;color:var(--text-muted)"> GB used</span></span>' +
       '<div class="gpu-vram-sub">of ' + g.total_gb.toFixed(0) + " GB · " + g.free_gb.toFixed(1) + " GB free</div>" +
