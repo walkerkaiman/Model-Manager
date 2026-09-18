@@ -119,6 +119,7 @@ input, select { font-family: inherit; }
   margin-bottom: 14px;
 }
 .card-head h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+.card-head-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
 
 /* ═══════════════ Server card ═══════════════ */
 
@@ -218,6 +219,10 @@ input::placeholder { color: var(--text-faint); }
   color: var(--status-danger);
 }
 .btn-danger:hover:not(:disabled) { background: var(--status-danger-bg); }
+
+/* external link in Profiles card head (Hugging Face) */
+a.btn-hf { text-decoration: none; border-color: var(--accent-purple); color: var(--accent-purple); font-size: 12.5px; white-space: nowrap; flex-shrink: 0; }
+a.btn-hf:hover { filter: brightness(1.25); }
 
 /* ═══════════════ GPU cards ═══════════════ */
 

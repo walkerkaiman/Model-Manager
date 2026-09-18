@@ -172,6 +172,43 @@ describe("boot", () => {
   });
 });
 
+// -- Hugging Face link button (Profiles card head) ---------------------------
+
+describe("Hugging Face button", () => {
+  async function boot() {
+    return bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": FIXTURE_STATUS,
+      "/api/gpus": FIXTURE_GUSPS,
+      "/api/profiles": FIXTURE_PROFILES,
+      "/api/categories": FIXTURE_CATEGORIES,
+    });
+  }
+
+  it("renders a button in the Profiles card head linking to huggingface.co/models", async () => {
+    await boot();
+    const btn = document.querySelector("#hf-link");
+    expect(btn).toBeTruthy();
+    // must live inside the Profiles (table-section) card head, not elsewhere
+    expect(document.querySelector(".table-section .card-head #hf-link")).toBe(btn);
+  });
+
+  it("points at https://huggingface.co/models and opens in a new tab", async () => {
+    await boot();
+    const btn = document.querySelector("#hf-link");
+    expect(btn.getAttribute("href")).toBe("https://huggingface.co/models");
+    expect(btn.target).toBe("_blank");
+    // rel must harden the opened page (noopener) — no reverse tab-nabbing
+    expect((btn.rel || []).includes("noopener")).toBe(true);
+  });
+
+  it("shows Hugging Face text and a launch affordance", async () => {
+    await boot();
+    const btn = document.querySelector("#hf-link");
+    expect(btn.textContent).toContain("Hugging Face");
+  });
+});
+
 // -- profile selection --------------------------------------------------------
 
 describe("profile selection", () => {
