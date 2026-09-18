@@ -532,7 +532,7 @@ class ModelProfile:
         model = self.model
         if "/" in model and ":" in model:
             ref_repo, _, tag = model.partition(":")
-            if "/" in tag:  # subfolder file path — needs explicit --hf-file
+            if "/" in tag or tag.lower().endswith(".gguf"):  # subfolder path OR exact filename — needs explicit --hf-file
                 cmd.extend(["-hf", ref_repo])
                 cmd.extend(["-hff", tag.lstrip("/")])
             else:

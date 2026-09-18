@@ -37,3 +37,13 @@ tasks:
     --presence-penalty: '0.0'
     --repeat-penalty: '1.1'
     --reasoning-effort: medium
+  # Tool-call mode — no reasoning at all; emit the call, run the tool, done.
+  # Deterministic low-temp sampling for well-formed JSON arguments (ComfyUI orchestration).
+  toolcall:
+    --temp: '0.3'
+    --top-p: '0.8'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '0.0'
+    --repeat-penalty: '1.0'
+    --reasoning: 'off'

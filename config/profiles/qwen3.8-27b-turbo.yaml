@@ -1,0 +1,52 @@
+-c: '262144'
+-ngl: '99'
+-ngld: '99'
+-sm: 'layer'
+-ts: '1,1'
+-fa: 'on'
+-ctk: q8_0
+-ctv: q8_0
+--flash-attn: 'on'
+--reasoning: 'on'
+--no-reasoning-preserve: true
+--repeat-penalty: '1.1'
+--temp: '1.0'
+--top-k: '20'
+--top-p: '0.95'
+cuda_devices:
+- '0'
+- '1'
+description: "Qwen3.8 27B TURBO Fable Cold Fusion (DavidAU, MTP) Q5_K_M — dual GPU, Q8 KV cache, reasoning-preserve OFF; same settings as qwen3.8-27b-dflash2"
+dflash2: true
+# Exact-filename ref (not a quant tag): this repo carries both regular and MTP
+# variants of every quant, so 'Q5_K_M' alone is ambiguous — llama resolves it
+# via -hf <repo> + -hff <file.gguf> (to_command splits on the .gguf suffix).
+model: DavidAU/Qwen3.8-27B-TURBO-Fable-Cold-Fusion-735-882-Heretic-Uncensored-NEO-CODER-MAX-MTP-GGUF:Qwen3.8-27B-TurboFCFusion-735-882-Here-Uncen-NEO-CODER-MAX-MTP-Q5_K_M.gguf
+kv_offload: true
+tasks:
+  coding:
+    --temp: '0.7'
+    --top-p: '0.8'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '1.5'
+    --repeat-penalty: '1.1'
+    --reasoning-effort: low
+  philosophy:
+    --temp: '1.0'
+    --top-p: '.95'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '0.0'
+    --repeat-penalty: '1.1'
+    --reasoning-effort: medium
+  # Tool-call mode — no reasoning at all; emit the call, run the tool, done.
+  # Deterministic low-temp sampling for well-formed JSON arguments (ComfyUI orchestration).
+  toolcall:
+    --temp: '0.3'
+    --top-p: '0.8'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '0.0'
+    --repeat-penalty: '1.0'
+    --reasoning: 'off'
