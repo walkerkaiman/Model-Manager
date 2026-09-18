@@ -1,7 +1,7 @@
 """Integration for qwen3.8-27b-swift: shipped YAML -> real loader -> real command.
 
 Swift-Qwen3.8-27B (ukisai) is a reasoning-efficient Qwen3.8-27B tune; the profile
-must carry the SAME task lanes/values as qwen3.8-27b-dflash2, with two deliberate
+must carry the SAME task lanes/values as qwen3.8-flash-next, with two deliberate
 differences pinned here:
   - standard quant-tag ref `repo:Q8_0` (single file at repo root) → single `-hf` arg,
     NO -hff split (that form is only for exact-filename/subfolder refs);
@@ -56,21 +56,31 @@ def test_ngl_auto_not_pinned():
     assert i is not None and cmd[i + 1] == "auto", f"-ngl must be auto, got {cmd}"
 
 
-def test_task_lanes_match_dflash2_profile():
-    """Same task lanes + sampling values as qwen3.8-27b-dflash2.
+def test_task_lanes_match_flash_next_profile():
+    """Same task-lane sampling values as qwen3.8-flash-next (the retired dflash2 profile was the old reference).
 
-    Placement flags (-ngl/-sm/-ts) are excluded: they're per-model-size GPU
-    layout, pinned by test_ngl_auto_not_pinned on purpose (Q8 needs fit)."""
+    Base-param differences are excluded — they're per-model-size, not lane
+    policy: -c/-ngl/ctx, attention flags, GPU split (-sm/-ts), KV depth. The one deliberate LANE delta is pinned separately below."""
     m = _manager()
     swift = m.load_profile(PROFILE_NAME)
-    dflash = m.load_profile("qwen3.8-27b-dflash2")
+    fnext = m.load_profile("qwen3.8-flash-next")
 
-    PLACEMENT = {"-ngl", "-sm", "-ts"}
+    BASE_LEVEL = {"-c", "-ngl", "-sm", "-ts", "--flash-attn", "-fa", "-ngld"}
     assert set(swift.tasks) == {"coding", "philosophy", "toolcall"}
     for task in ("coding", "philosophy", "toolcall"):
-        s, d = swift.task_params(task), dflash.task_params(task)
-        diff_keys = {k for k in (set(s) | set(d)) - PLACEMENT if str(s.get(k)) != str(d.get(k))}
-        assert not diff_keys, f"task '{task}' diverges from dflash2 on: {diff_keys}"
+        s, f = swift.task_params(task), fnext.task_params(task)
+        diff_keys = {k for k in (set(s) | set(f)) - BASE_LEVEL if str(s.get(k)) != str(f.get(k))}
+        # --reasoning-effort is the one intentional per-lane extra on this 27B tune; handled below.
+        diff_keys.discard("--reasoning-effort")
+        assert not diff_keys, f"task '{task}' diverges from flash-next lane policy on: {diff_keys}"
+
+
+def test_reasoning_effort_lanes_documented():
+    """The deliberate delta vs flash-next: swift 27B lanes pin reasoning effort per task (low/medium/off)."""
+    m = _manager()
+    p = m.load_profile(PROFILE_NAME)
+    assert str(p.task_params("coding").get("--reasoning-effort")) == "low"
+    assert str(p.task_params("philosophy").get("--reasoning-effort")) == "medium"
 
 
 def test_dual_split_flags_present():

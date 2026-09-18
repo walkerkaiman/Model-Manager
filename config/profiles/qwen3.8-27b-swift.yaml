@@ -16,7 +16,7 @@
 cuda_devices:
 - '0'
 - '1'
-description: "Swift-Qwen3.8-27B (ukisai reasoning-efficient tune) Q8_0 — dual GPU, Q8 KV cache, reasoning-preserve OFF; same task lanes as qwen3.8-27b-dflash2"
+description: "Swift-Qwen3.8-27B (ukisai reasoning-efficient tune) Q8_0 — dual GPU, Q8 KV cache, reasoning-preserve OFF; coding lane mirrors Qwen 3.8 sampling"
 dflash2: true
 # Standard quant-tag ref (-hf repo:Q8_0 resolves the single-file Swift-Qwen3.8-27B-Q8_0.gguf).
 # -ngl auto (NOT 99): Q8_0 weights are 29.1 GB — with a ~24 GiB/card budget, pinned 99 makes

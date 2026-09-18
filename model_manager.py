@@ -1005,6 +1005,7 @@ class ModelManager:
         if state:
             state = {"task": state.get("task"),
                      "profile": state.get("profile"),
+                     "model": state.get("model"),
                      "params": state.get("params") or {}}
 
         return {
@@ -1012,6 +1013,7 @@ class ModelManager:
             "pid": pid if running else None,
             "port": self.port,
             "healthy": healthy,
+            "model": (state or {}).get("model"),
             "task": (state or {}).get("task"),
             "profile": (state or {}).get("profile"),
             "params": (state or {}).get("params") or {},

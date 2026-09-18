@@ -18,21 +18,23 @@ const FIXTURE_GUSPS = {
 const FIXTURE_STATUS = { running: false, pid: null, port: 8080, healthy: false };
 
 const FIXTURE_PROFILES = {
+  // Mirrors the real shipped set after the 2026-09 retirement of
+  // qwen3.8-27b-dflash2 and qwen3.8-27b-turbo: swift + flash-next remain, plus a broken entry.
   profiles: [
     {
-      name: "dagger-27b-q6",
-      model: "peculiar-ragdoll/Dagger-Qwen3.6-27B-GGUF:Q6_K_L",
+      name: "qwen3.8-flash-next",
+      model: "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ4_XS",
       cuda_devices: ["0"],
       description: "daily driver",
-      params: { "--ctx-size": "16384", "--n-gpu-layers": "99" },
+      params: { "-c": "16384", "--n-gpu-layers": "99" },
       dflash2: false,
     },
     {
-      name: "qwen3.8-27b-dflash2",
-      model: "peculiar-ragdoll/Dagger-Qwen3.6-27B-GGUF:Q6_K_L",
+      name: "qwen3.8-27b-swift",
+      model: "ukisai/Swift-Qwen3.8-27B-GGUF:Q8_0",
       cuda_devices: ["0"],
       description: "spec draft",
-      params: { "--ctx-size": "16384" },
+      params: { "-c": "16384" },
       dflash2: true,
     },
     { name: "broken", error: "boom" },
@@ -131,11 +133,11 @@ describe("boot", () => {
       "/api/categories": FIXTURE_CATEGORIES,
     });
 
-    // profile table: valid profiles only (error ones filtered out)
+    // profile table: valid profiles only (error ones filtered out) — survivor set after 2026-09 retirement
     const rows = [...document.querySelectorAll("#profile-rows tr")];
     expect(rows).toHaveLength(2);
-    expect(rows[0].textContent).toContain("dagger-27b-q6");
-    expect(rows[0].textContent).toContain("Dagger-Qwen3.6-27B-GGUF:Q6_K_L");
+    expect(rows[0].textContent).toContain("qwen3.8-flash-next");
+    expect(rows[0].querySelector(".td-model").getAttribute("title")).toBe("unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ4_XS");
 
     // GPU cards: name, used GB, util, temp
     const gpuCards = [...document.querySelectorAll("#gpu-grid .gpu-card")];
@@ -218,22 +220,22 @@ describe("profile selection", () => {
       "/api/status": FIXTURE_STATUS,
       "/api/gpus": FIXTURE_GUSPS,
       "/api/profiles": FIXTURE_PROFILES,
-      "/api/profiles/dagger-27b-q6": FIXTURE_PROFILES.profiles[0],
+      "/api/profiles/qwen3.8-flash-next": FIXTURE_PROFILES.profiles[0],
       "/api/categories": FIXTURE_CATEGORIES,
     });
   }
 
   it("selecting a profile marks it active and fills the launch card", async () => {
     const a = await boot();
-    a.selectProfile("dagger-27b-q6");
+    a.selectProfile("qwen3.8-flash-next");
     expect(document.querySelector("#profile-rows tr.active")).toBeTruthy();
-    expect(document.querySelector("#launch-model").value).toBe("peculiar-ragdoll/Dagger-Qwen3.6-27B-GGUF:Q6_K_L");
+    expect(document.querySelector("#launch-model").value).toBe("unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ4_XS");
     expect(document.querySelector("#launch-cuda").value).toBe("0");
   });
 
   it("shows profile param count in the launch card", async () => {
     const a = await boot();
-    a.selectProfile("dagger-27b-q6");
+    a.selectProfile("qwen3.8-flash-next");
     expect(document.querySelector("#profile-summary").textContent).toContain("2"); // 2 params
   });
 });
@@ -247,7 +249,7 @@ describe("launch and stop", () => {
       "/api/status": FIXTURE_STATUS,
       "/api/gpus": FIXTURE_GUSPS,
       "/api/profiles": FIXTURE_PROFILES,
-      "/api/profiles/dagger-27b-q6": FIXTURE_PROFILES.profiles[0],
+      "/api/profiles/qwen3.8-flash-next": FIXTURE_PROFILES.profiles[0],
       "/api/categories": FIXTURE_CATEGORIES,
       ...routes,
     });
@@ -257,12 +259,12 @@ describe("launch and stop", () => {
     const a = await boot({
       "POST /api/launch": async () => ({ status: "launched", pid: 777 }),
     });
-    a.selectProfile("dagger-27b-q6");
+    a.selectProfile("qwen3.8-flash-next");
     await a.launch();
     const call = window.fetch.mock.calls.find(([u]) => String(u).includes("/api/launch"));
     const body = JSON.parse(call[1].body);
-    expect(body.profile).toBe("dagger-27b-q6");
-    expect(body.extra_params).toEqual({ "--ctx-size": "16384", "--n-gpu-layers": "99" });
+    expect(body.profile).toBe("qwen3.8-flash-next");
+    expect(body.extra_params).toEqual({ "-c": "16384", "--n-gpu-layers": "99" });
     expect(document.querySelector("#status-toast").textContent).toContain("Launched");
   });
 
@@ -284,13 +286,14 @@ describe("launch and stop", () => {
 // -- task modes (coding / philosophy) -----------------------------------------
 
 const TASK_PROFILES = {
+  // Surviving profiles after the 2026-09 retirement: swift (tasks) + flash-next (no tasks).
   profiles: [
     {
-      name: "qwen3.8-27b-dflash2",
-      model: "bartowski/Qwen3.8-27B-GGUF:Q5_K_L",
-      cuda_devices: ["0", "1"],
-      description: "qwen 3.8",
-      params: { "--ctx-size": "16384" },
+      name: "qwen3.8-27b-swift",
+      model: "ukisai/Swift-Qwen3.8-27B-GGUF:Q8_0",
+      cuda_devices: ["0"],
+      description: "swift tune, task lanes",
+      params: { "-c": "16384" },
       dflash2: true,
       tasks: {
         coding: { "--temp": "1.0", "--reasoning-effort": "low" },
@@ -298,11 +301,11 @@ const TASK_PROFILES = {
       },
     },
     {
-      name: "dagger-27b-q6",
-      model: "peculiar-ragdoll/Dagger-Qwen3.6-27B-GGUF:Q6_K_L",
+      name: "qwen3.8-flash-next",
+      model: "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ4_XS",
       cuda_devices: ["0"],
-      description: "daily driver",
-      params: { "--ctx-size": "16384" },
+      description: "daily driver, no task lanes",
+      params: { "-c": "16384" },
       dflash2: false,
     },
   ],
@@ -327,8 +330,8 @@ describe("task modes", () => {
       "/api/status": FIXTURE_STATUS,
       "/api/gpus": FIXTURE_GUSPS,
       "/api/profiles": TASK_PROFILES,
-      "/api/profiles/qwen3.8-27b-dflash2": TASK_PROFILES.profiles[0],
-      "/api/profiles/dagger-27b-q6": TASK_PROFILES.profiles[1],
+      "/api/profiles/qwen3.8-27b-swift": TASK_PROFILES.profiles[0],
+      "/api/profiles/qwen3.8-flash-next": TASK_PROFILES.profiles[1],
       "/api/categories": FIXTURE_CATEGORIES,
       ...routes,
     });
@@ -338,13 +341,13 @@ describe("task modes", () => {
     const a = await boot({});
     const sel = document.querySelector("#launch-task");
 
-    a.selectProfile("dagger-27b-q6");
+    a.selectProfile("qwen3.8-flash-next");
     await settle();
     expect(sel.hidden).toBe(true);
     expect(sel.options.length).toBe(1); // placeholder only
     expect(document.querySelector("#launch-btn").disabled).toBe(false);
 
-    a.selectProfile("qwen3.8-27b-dflash2");
+    a.selectProfile("qwen3.8-27b-swift");
     await settle();
     expect(sel.hidden).toBe(false);
     const labels = [...sel.options].map((o) => o.textContent);
@@ -356,7 +359,7 @@ describe("task modes", () => {
 
   it("launch without a picked task is blocked (dropdown + guard)", async () => {
     const a = await boot({ "POST /api/launch": async () => ({ status: "launched", pid: 1 }) });
-    a.selectProfile("qwen3.8-27b-dflash2");
+    a.selectProfile("qwen3.8-27b-swift");
     await settle();
     await a.launch(); // guard catches even though the button would be disabled
     const call = window.fetch.mock.calls.find(([u]) => String(u).includes("/api/launch"));
@@ -366,20 +369,20 @@ describe("task modes", () => {
 
   it("launch posts the selected task in the body", async () => {
     const a = await boot({ "POST /api/launch": async () => ({ status: "launched", pid: 777 }) });
-    a.selectProfile("qwen3.8-27b-dflash2");
+    a.selectProfile("qwen3.8-27b-swift");
     await settle();
     pickTask("coding");
     expect(document.querySelector("#launch-btn").disabled).toBe(false);
     await a.launch();
     const call = window.fetch.mock.calls.find(([u]) => String(u).includes("/api/launch"));
     const body = JSON.parse(call[1].body);
-    expect(body.profile).toBe("qwen3.8-27b-dflash2");
+    expect(body.profile).toBe("qwen3.8-27b-swift");
     expect(body.task).toBe("coding");
   });
 
   it("launch for a no-tasks profile posts no task key", async () => {
     const a = await boot({ "POST /api/launch": async () => ({ status: "launched", pid: 777 }) });
-    a.selectProfile("dagger-27b-q6");
+    a.selectProfile("qwen3.8-flash-next");
     await settle();
     await a.launch();
     const call = window.fetch.mock.calls.find(([u]) => String(u).includes("/api/launch"));
@@ -389,10 +392,10 @@ describe("task modes", () => {
 
   it("cmd preview merges the selected task's flags on top of base params", async () => {
     const a = await boot({});
-    a.selectProfile("qwen3.8-27b-dflash2");
+    a.selectProfile("qwen3.8-27b-swift");
     await settle();
     const preview = document.querySelector("#cmd-preview");
-    expect(preview.textContent).toContain("--ctx-size 16384");
+    expect(preview.textContent).toContain("-c 16384");
     expect(preview.textContent).not.toContain("--reasoning-effort");
 
     pickTask("coding");
@@ -507,8 +510,8 @@ describe("server card status (no feed)", () => {
     await bootWith({
       "/api/config": FIXTURE_CONFIG,
       "/api/status": { running: true, pid: 4242, port: 8080, healthy: true,
-        model: "DavidAU/Qwen3.8-27B-TURBO-GGUF:Qwen3.8-27B-Q5_K_M.gguf",
-        profile: "qwen3.8-27b-turbo", task: "coding" },
+        model: "ukisai/Swift-Qwen3.8-27B-GGUF:Swift-Qwen3.8-27B-Q8_0.gguf",
+        profile: "qwen3.8-27b-swift", task: "coding" },
       "/api/gpus": FIXTURE_GUSPS,
       "/api/profiles": FIXTURE_PROFILES,
       "/api/categories": FIXTURE_CATEGORIES,
@@ -528,8 +531,8 @@ describe("server card status (no feed)", () => {
     await bootWith({
       "/api/config": FIXTURE_CONFIG,
       "/api/status": { running: true, pid: 4242, port: 8080, healthy: true,
-        model: "DavidAU/Qwen3.8-27B-TURBO-GGUF:Qwen3.8-27B-Q5_K_M.gguf",
-        profile: "qwen3.8-27b-turbo", task: "coding" },
+        model: "ukisai/Swift-Qwen3.8-27B-GGUF:Swift-Qwen3.8-27B-Q8_0.gguf",
+        profile: "qwen3.8-27b-swift", task: "coding" },
       "/api/gpus": FIXTURE_GUSPS,
       "/api/profiles": FIXTURE_PROFILES,
       "/api/categories": FIXTURE_CATEGORIES,
@@ -538,9 +541,9 @@ describe("server card status (no feed)", () => {
     const name = document.querySelector("#loaded-model-name");
     expect(row.hidden).toBe(false);
     // Prefer the profile short-name over the raw HF id.
-    expect(name.textContent).toBe("qwen3.8-27b-turbo");
+    expect(name.textContent).toBe("qwen3.8-27b-swift");
     // Full id is kept as the hover title so the quantization stays discoverable.
-    expect(row.title).toContain("Q5_K_M.gguf");
+    expect(row.title).toContain("Q8_0.gguf");
   });
 
   it("hides the loaded-model row when the server is stopped", async () => {

@@ -312,8 +312,24 @@ def test_api_profiles_expose_tasks():
     for name, p in by_name.items():
         if "error" not in p:
             assert "tasks" in p, f"profile {name} missing tasks key"
-    # the Qwen3.8 dflash2 profile has both modes
-    assert set(by_name["qwen3.8-27b-dflash2"]["tasks"].keys()) == {"coding", "philosophy"}
+    # every shipped profile exposes all three task lanes (swift + flash-next survive the 2026-09 retirement)
+
+
+# -- retired profile removal (qwen3.8-27b-dflash2 + qwen3.8-27b-turbo) ---------
+
+def test_retired_profiles_are_gone_from_disk():
+    """dflash2 and turbo profiles were retired 2026-09 — must not resurface."""
+    profile_dir = Path(__file__).resolve().parents[1] / "config" / "profiles"
+    for name in ("qwen3.8-27b-dflash2", "qwen3.8-27b-turbo"):
+        assert not (profile_dir / f"{name}.yaml").exists(), \
+            f"retired profile {name} exists on disk"
+
+def test_retirement_kipped_no_survivor():
+    """swift and flash-next must survive the dflash2/turbo retirement intact."""
+    m = mm.ModelManager(config_dir=Path(__file__).resolve().parents[1] / "config")
+    for name in ("qwen3.8-27b-swift", "qwen3.8-flash-next"):
+        p = m.load_profile(name)  # raises if the file is gone
+        assert set(p.tasks.keys()) == {"coding", "philosophy", "toolcall"}
 
 
 # -- CLI serve: must accept a --task (or default to the first) ----------------

@@ -20,7 +20,7 @@ bin: /home/kaiman/Documents/llama.cpp-qwen4exp/llama-server
 # 'auto' lets fit put every layer that fits in VRAM and spill the rest to RAM/mmap.
 model: unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf
 tasks:
-  # Coding task mode — same values as qwen3.8-27b-dflash2 (no reasoning caps)
+  # Coding task mode — coding lane mirrors Qwen 3.8 sampling
   coding:
     --temp: '0.7'
     --top-p: '0.8'
@@ -35,3 +35,13 @@ tasks:
     --min-p: '0.0'
     --presence-penalty: '0.0'
     --repeat-penalty: '1.1'
+  # Tool-call mode — no reasoning at all; emit the call, run the tool, done.
+  # Deterministic low-temp sampling for well-formed JSON arguments (ComfyUI orchestration).
+  toolcall:
+    --temp: '0.3'
+    --top-p: '0.8'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '0.0'
+    --repeat-penalty: '1.0'
+    --reasoning: 'off'
