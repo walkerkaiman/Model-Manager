@@ -418,6 +418,59 @@ describe("task modes", () => {
   });
 });
 
+// -- loaded-model row naming (external vs profile) ----------------------------
+
+describe("loaded-model name when externally launched", () => {
+  const EXTERNAL_STATUS = { running: true, pid: 4242, port: 8080, healthy: true,
+    model: "ukisai/Swift-Qwen3.8-27B-GGUF:Q8_0", profile: "external" };
+
+  async function boot(status) {
+    return bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": status,
+      "/api/gpus": FIXTURE_GUSPS,
+      "/api/profiles": FIXTURE_PROFILES,
+      "/api/categories": FIXTURE_CATEGORIES,
+    });
+  }
+
+  it("shows the model's readable name, not the literal word 'external'", async () => {
+    await boot(EXTERNAL_STATUS);
+    const row = document.querySelector("#loaded-model");
+    expect(row.hidden).toBe(false);
+    const text = document.querySelector("#loaded-model-name").textContent;
+    expect(text.toLowerCase()).not.toBe("external");
+    // derived from the HF id: repo basename + quant, readable and specific
+    expect(text).toContain("Swift-Qwen3.8-27B");
+  });
+
+  it("keeps a real profile name when one is known (no regression)", async () => {
+    await boot({ ...EXTERNAL_STATUS, model: "ukisai/Swift-Qwen3.8-27B-GGUF:Q8_0", profile: "qwen3.8-27b-swift" });
+    expect(document.querySelector("#loaded-model-name").textContent).toBe("qwen3.8-27b-swift");
+  });
+
+  it("derives the same readable name in the detail line and GPU card label", async () => {
+    await boot(EXTERNAL_STATUS);
+    const detail = document.querySelector("#status-detail").textContent;
+    expect(detail).toContain("Swift-Qwen3.8-27B");
+    expect([ ...document.querySelectorAll(".gpu-model") ].every((el) => !/external/i.test(el.textContent))).toBe(true);
+  });
+
+  it("shows nothing new when running with NO model id and external profile (no crash)", async () => {
+    await boot({ running: true, pid: 4242, port: 8080, healthy: true, model: null, profile: "external" });
+    const row = document.querySelector("#loaded-model");
+    expect(row.hidden).toBe(true); // no data → hidden, rather than a bare 'external' pill
+    expect(() => window.__app.renderStatus()).not.toThrow();
+  });
+
+  it("exact format for the external HF id: basename plus space-separated quant", async () => {
+    await boot(EXTERNAL_STATUS);
+    expect(document.querySelector("#loaded-model-name").textContent).toBe("Swift-Qwen3.8-27B Q8_0");
+    // full id stays in the hover title so nothing is lost
+    expect(document.querySelector("#loaded-model").title).toContain(":Q8_0");
+  });
+});
+
 // -- GPU cards: KV cache slice ----------------------------------------------
 
 describe("GPU KV cache slice", () => {

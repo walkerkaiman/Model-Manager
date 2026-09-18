@@ -23,8 +23,11 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
@@ -213,3 +216,101 @@ def test_gpu_endpoint_shape_includes_kv(sandbox):
             assert isinstance(per_gpu.get(idx), (int, float)), f"gpu {idx} missing numeric kv slice: {per_gpu}"
     finally:
         kill(ext)
+
+
+
+
+# -- model-id fallback to the live server ---------------------------------------
+#
+# An externally launched llama-server is adopted from its cmdline; a manual launch
+# that omits -hf gives us no way to know what's running. The LIVE server knows, via
+# /v1/models — status() must fall back to it when there's nothing in the snapshot and
+# persist whatever ID resolves so subsequent polls (and page refreshes) keep showing it.
+
+
+
+def _live_models_handler(model_id):
+    """Tiny local endpoint answering /v1/models with a fixed ID (and bare-OK for health)."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            if urlparse(self.path).path == "/v1/models":
+                body = json.dumps({"object": "list", "data": [{"id": model_id, "object": "model"}]}).encode()
+                self.send_header("Content-Type", "application/json")
+            else:  # /health and friends — liveness probes only
+                body = b""
+            self.send_response(200)
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+        def log_message(self, format=None, *args):  # noqa: A002 - stdlib signature; silence request logs in tests
+            pass
+
+    return Handler
+
+
+def _sandbox_on_port(tmp_path, monkeypatch, port):
+    """Adoption-sandbox manager whose own port is ``port`` — same shape as the real server."""
+    class M(mm.ModelManager):  # noqa: N801 - test-local type
+        port = property(lambda self: port)
+
+    m = M()
+    monkeypatch.setattr(m, "pid_file", tmp_path / ".llama-server-pid")
+    monkeypatch.setattr(m, "state_file", tmp_path / ".llama-server-state.json")
+    orig = getattr(mm.ModelManager, "_orig_find_external_llama_server", None)
+    assert orig is not None
+    m._find_external_llama_server = orig.__get__(m, type(m))
+    return m
+
+
+def test_status_resolves_model_from_live_v1_models(tmp_path, monkeypatch):
+    """When adoption gives us no model ID (no -hf on cmdline), status() must ask the live server and surface it."""
+
+    port = 18976
+    expected = "ukisai/Swift-Qwen3.8-27B-GGUF:Q8_0"
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), _live_models_handler(expected))
+
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    try:
+        ext = start_fake_server(port)  # argv deliberately carries no model flags at all — the live endpoint must tell us
+    except Exception:
+        httpd.shutdown()
+        raise
+    try:
+        m = _sandbox_on_port(tmp_path, monkeypatch, port)
+        st = m.status()
+        assert st["running"] is True
+        # Live self-ID wins over an ID-less snapshot — persistent display name.
+        assert st.get("model") == expected
+
+        # ...and the resolved ID sticks in the state file for later polls / page refreshes.
+        persisted = json.loads(m.state_file.read_text()) if m.state_file.exists() else None
+        assert persisted is not None and persisted.get("model") == expected,             f"resolved model id must be persisted to state; got: {persisted}"
+    finally:
+        kill(ext)
+        httpd.shutdown()
+
+
+def test_status_keeps_cmdline_model_over_v1_models(tmp_path, monkeypatch):
+    """When the snapshot already knows the model (adopted -hf or managed launch), status must not re-query."""
+
+    port = 18977
+    cmdline_id = "bartowski/Qwen3.8-27B-GGUF:Q5_K_L"   # what argv says — trusted source of truth here
+    live_lies_id = "other-org/Some-Fake-Model-Q4.gguf"
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), _live_models_handler(live_lies_id))
+    try:
+        ext = start_fake_server(port, model="-hf", model_id=cmdline_id)  # cmdline carries -hf
+    except Exception:
+        httpd.shutdown()
+        raise
+    try:
+        m = _sandbox_on_port(tmp_path, monkeypatch, port)
+        st = m.status()
+        assert st["running"] is True
+        assert st.get("model") == cmdline_id  # cmdline beats the (lying) live endpoint — don't clobber a known ID
+
+    finally:
+        kill(ext)
+        httpd.shutdown()

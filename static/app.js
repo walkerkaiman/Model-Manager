@@ -228,14 +228,25 @@ function renderStatus() {
   }
 }
 
-// Short display name for the running model: prefer the profile short-name,
-// else the last path segment of a HF-style id (repo/weight.gguf → weight.gguf).
+// Short display name for the running model: prefer a real profile short-name,
+// else derive one from an HF-style id (repo/weight.gguf → weight without ext;
+// "org/Swift-Qwen3.8-27B-GGUF:Q8_0" → "Swift-Qwen3.8-27B Q8_0"). A non-descriptive
+// profile like the adoption snapshot's literal "external" is skipped so the row
+// never displays that word as if it were a model name; with NO id at all there's
+// nothing to show (the caller hides the row).
 function shortModel(modelId, profile) {
+  var NON_DESCRIPTOR = {"": true, external: true};
   if (!modelId && !profile) return "";
-  if (profile) return String(profile);
-  var m = String(modelId).split("/").pop();
-  var dot = m.lastIndexOf(".");
-  return dot > -1 ? m.slice(0, dot) : m;
+  if (profile && !NON_DESCRIPTOR[String(profile)]) return String(profile);
+  if (!modelId) return "";
+  var seg = String(modelId).split("/").pop().replace(/\.gguf$/i, "");
+  // "…-Name-GGUF:Q8_0" → split on the quant tag; drop the repo-name artifact "-GGUF".
+  if (seg.indexOf(":") !== -1) {
+    var base = seg.slice(0, seg.lastIndexOf(":")).replace(/[-_]GGUF$/i, "").trim();
+    return base + " " + seg.slice(seg.lastIndexOf(":") + 1); // e.g. "Swift-Qwen3.8-27B Q8_0"
+  }
+  var dot = seg.lastIndexOf(".");
+  return (dot > -1 ? seg.slice(0, dot) : seg).replace(/[-_]GGUF$/i, "");
 }
 
 function renderGpus() {
