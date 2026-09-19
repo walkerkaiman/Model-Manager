@@ -11,6 +11,7 @@ Usage:
     uv run model_manager show <profile>        # Show profile details
     uv run model_manager create <name>         # Create new profile
     uv run model_manager generate <profile>    # Generate .sh script from profile
+    uv run model_manager download <model|profile>  # Pre-download a model's GGUF
     uv run model_manager params                # List llama serve parameters
 """
 
@@ -312,6 +313,66 @@ def generate(
     mm = get_mm()
     out = Path(output) if output else None
     mm.generate_shell_script(profile, out)
+
+
+@app.command()
+def download(
+    model: str = typer.Argument(None, help="HuggingFace repo ref (org/repo[:file]) or a profile name to resolve."),
+):
+    """Download a model's GGUF file(s) to the HF cache for instant launch.
+
+    When given a profile name, resolves its model ref.  Progress is shown as
+    a percentage with byte counts.
+    """
+    mm = get_mm()
+    if model is None:
+        print("Usage: model_manager download <model-or-profile>")
+        raise typer.Exit(1)
+
+    # Resolve profile name → model ref if it's not a direct HF ref
+    profiles = mm.list_profiles()
+    if model in profiles:
+        profile = mm.load_profile(model)
+        model_ref = profile.model
+        print(f"  Profile '{model}' → {model_ref}")
+    else:
+        model_ref = model
+
+    # Check if already cached
+    if mm.is_model_cached(model_ref):
+        print(f"  Already cached — no download needed.")
+        return
+
+    print(f"  Downloading: {model_ref}")
+    print(f"  Cache: {mm.cache_dir}")
+
+    from huggingface_hub import HfApi
+    total_fmt = "—"
+    last_pct = -1
+
+    def progress_cb(downloaded: int, total: int, filename: str, file_num: int, total_files: int):
+        nonlocal last_pct, total_fmt
+        if total > 0 and total_fmt == "—":
+            total_fmt = f"{total / 1_073_741_824:.1f} GB"
+        if total > 0:
+            pct = round(downloaded / total * 100, 1)
+            if pct != last_pct:
+                last_pct = pct
+                bar_len = 30
+                filled = int(bar_len * pct / 100) if total > 0 else 0
+                bar = "█" * filled + "░" * (bar_len - filled)
+                dl_gb = downloaded / 1_073_741_824
+                print(f"\r  [{bar}] {pct:5.1f}%  {dl_gb:.1f}/{total_fmt}", end="", flush=True)
+
+    try:
+        paths = mm.download_model(model_ref, on_progress=progress_cb)
+        print(f"\n  Downloaded: {len(paths)} file(s)")
+        for p in paths:
+            print(f"    {p}")
+        print("  Done — model is cached and ready to launch.")
+    except Exception as e:
+        print(f"\n  Error: {e}")
+        raise typer.Exit(1)
 
 
 @app.command()

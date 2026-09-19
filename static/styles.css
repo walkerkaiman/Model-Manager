@@ -381,6 +381,54 @@ a.btn-hf:hover { filter: brightness(1.25); }
 .tag-off { background: var(--status-idle-bg); color: var(--text-muted); }
 
 .col-action { width: 80px; text-align: right; }
+.col-dl { width: 170px; text-align: center; }
+
+/* Download badges */
+.dl-badge {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.8;
+}
+.dl-cached { background: var(--status-success-bg); color: var(--status-success); }
+.dl-error { background: var(--status-danger-bg); color: var(--status-danger); }
+
+/* Download progress bar */
+.dl-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.dl-meter {
+  flex: 1;
+  height: 10px;
+  background: var(--bg-inset);
+  border-radius: 5px;
+  overflow: hidden;
+}
+.dl-fill {
+  height: 100%;
+  background: var(--accent-purple);
+  border-radius: 5px;
+  transition: width 150ms ease;
+}
+.dl-pct {
+  font-size: 11px;
+  font-family: var(--mono);
+  font-weight: 600;
+  color: var(--text-muted);
+  min-width: 42px;
+  text-align: right;
+}
+.dl-sub {
+  font-size: 10px;
+  color: var(--text-faint);
+  margin-bottom: 4px;
+}
+
 .btn-mini {
   background: transparent;
   border: 1px solid var(--border-color);
@@ -393,6 +441,14 @@ a.btn-hf:hover { filter: brightness(1.25); }
 }
 .btn-mini:hover { border-color: var(--accent-purple); color: var(--accent-purple); }
 tr.active .btn-mini { background: var(--accent-purple); border-color: var(--accent-purple); color: #fff; }
+
+/* Download action button variants (must come after .btn-mini to override) */
+.btn-download { background: rgba(124, 92, 252, 0.15); border-color: var(--accent-purple); color: var(--accent-purple); }
+.btn-download:hover { background: rgba(124, 92, 252, 0.28); }
+.btn-cancel { background: rgba(255, 82, 82, 0.15); border-color: var(--status-danger); color: var(--status-danger); }
+.btn-cancel:hover { background: rgba(255, 82, 82, 0.28); }
+.btn-retry { background: rgba(245, 166, 35, 0.15); border-color: var(--accent-yellow); color: var(--accent-yellow); }
+.btn-retry:hover { background: rgba(245, 166, 35, 0.28); }
 
 .empty-note {
   font-size: 13px;

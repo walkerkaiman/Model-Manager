@@ -11,6 +11,7 @@ var state = {
   gpus: [],
   history: [],
   profiles: [],
+  downloads: {},
   categories: [],
   selectedProfile: null,
   selectedProfileObj: null,
@@ -86,12 +87,15 @@ async function loadInitial() {
     api("/api/gpus").catch(function () { return { gpus: [] }; }),
     api("/api/profiles").catch(function () { return { profiles: [] }; }),
     api("/api/categories").catch(function () { return { categories: [], total: 0 }; }),
+    api("/api/downloads").catch(function () { return {}; }),
   ]);
   state.config = res[0];
   state.status = res[1];
   state.gpus = (res[2] && res[2].gpus) || [];
   state.profiles = ((res[3] && res[3].profiles) || []).filter(function (p) { return !p.error; });
   state.categories = (res[4] && res[4].categories) || [];
+  state.downloads = res[5] || {};
+  syncDownloadsToProfiles();
 }
 
 async function refreshAll() {
@@ -99,11 +103,15 @@ async function refreshAll() {
     var res = await Promise.all([
       api("/api/gpus").catch(function () { return null; }),
       api("/api/status").catch(function () { return null; }),
+      api("/api/downloads").catch(function () { return null; }),
     ]);
     if (res[0]) state.gpus = res[0].gpus || [];
     if (res[1]) state.status = res[1];
+    if (res[2]) state.downloads = res[2] || {};
+    syncDownloadsToProfiles();
     renderStatus();
     renderGpus();
+    renderProfileTable();
     renderSubtitle();
   } catch (e) { /* transient — keep last good state */ }
 }
@@ -130,6 +138,72 @@ function estimateFromName(model) {
   if (!bpe || !sizeM) return null;
   var paramsB = parseInt(sizeM[1], 10) * 1e9;
   return (paramsB * bpe) / 8 / 1e9;
+}
+
+// ── download cell ─────────────────────────────────────────────────────────────
+function fmtBytes(n) {
+  if (!n || isNaN(n)) return "—";
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n / 1024).toFixed(0) + " KB";
+  if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
+  return (n / 1073741824).toFixed(1) + " GB";
+}
+
+// Merge freshly polled /api/downloads states into the profile rows so the
+// download cell shows live progress on every refresh cycle.
+function syncDownloadsToProfiles() {
+  if (!state.profiles || !state.downloads) return;
+  state.profiles.forEach(function (p) {
+    var ref = p.model || "";
+    var dl = state.downloads[ref];
+    if (dl) {
+      p.download = dl;
+      p.cached = dl.status === "cached" || p.cached;
+    } else if (!p.cached) {
+      p.download = { status: "not_downloaded" };
+    }
+  });
+}
+
+function renderDownloadCell(p) {
+  var dl = p.download || {};
+  var status = dl.status || "";
+  var model = p.model || "";
+
+  // Already on disk → green badge, no action needed.
+  if (p.cached && status !== "downloading" && status !== "pending") {
+    return '<td class="col-dl"><span class="dl-badge dl-cached">Cached</span></td>';
+  }
+
+  // In progress — progress bar with live percentage + cancel.
+  if (status === "downloading" || status === "pending") {
+    var pct = typeof dl.progress === "number" ? dl.progress : 0;
+    var downloaded = fmtBytes(dl.downloaded_bytes);
+    var total = fmtBytes(dl.total_bytes);
+    var label = dl.filename ? dl.filename.split("/").pop() : "Downloading…";
+    return '<td class="col-dl">' +
+      '<div class="dl-progress" title="' + esc(label) + '">' +
+        '<div class="meter dl-meter"><div class="meter-fill dl-fill" style="width:' + pct.toFixed(1) + '%"></div></div>' +
+        '<span class="dl-pct">' + pct.toFixed(1) + '%</span>' +
+      "</div>" +
+      '<div class="dl-sub">' + downloaded + (dl.total_bytes ? " / " + total : "") + "</div>" +
+      '<button class="btn-mini btn-cancel" type="button" data-dl-model="' + esc(model) + '">Cancel</button>' +
+      "</td>";
+  }
+
+  // Failed or canceled — error badge + retry.
+  if (status === "error" || status === "canceled") {
+    var err = dl.error ? esc(dl.error) : "Download failed";
+    return '<td class="col-dl">' +
+      '<span class="dl-badge dl-error" title="' + err + '">Error</span>' +
+      '<button class="btn-mini btn-retry" type="button" data-dl-model="' + esc(model) + '">Retry</button>' +
+      "</td>";
+  }
+
+  // Not cached, no active download → offer the download button.
+  return '<td class="col-dl">' +
+    '<button class="btn-mini btn-download" type="button" data-dl-model="' + esc(model) + '">Download</button>' +
+    "</td>";
 }
 
 function renderProfileTable() {
@@ -173,12 +247,34 @@ function renderProfileTable() {
       '<td class="td-kv">' + kvCell + "</td>" +
       "<td>" + gpuTag + "</td>" +
       "<td>" + dflash + "</td>" +
+      renderDownloadCell(p) +
       '<td class="col-action"><button class="btn-mini" type="button">Select</button></td>' +
       "</tr>";
   }).join("");
 
-  $$("#profile-rows tr").forEach(function (tr) {
-    tr.addEventListener("click", function () { selectProfile(tr.getAttribute("data-profile")); });
+  // Delegate download/cancel/retry button clicks + row selection.
+  $("#profile-rows").addEventListener("click", function (e) {
+    var target = e.target;
+    if (target.classList.contains("btn-download")) {
+      e.stopPropagation();
+      startDownload(target.getAttribute("data-dl-model"));
+      return;
+    }
+    if (target.classList.contains("btn-cancel")) {
+      e.stopPropagation();
+      cancelDownload(target.getAttribute("data-dl-model"));
+      return;
+    }
+    if (target.classList.contains("btn-retry")) {
+      e.stopPropagation();
+      startDownload(target.getAttribute("data-dl-model"));
+      return;
+    }
+    // Row click → Select (but not when clicking action/download buttons).
+    var tr = target.closest("tr");
+    if (tr && !target.closest(".col-dl") && !target.closest(".col-action")) {
+      selectProfile(tr.getAttribute("data-profile"));
+    }
   });
 }
 
@@ -461,6 +557,37 @@ async function stop() {
     showToast("Stop failed: " + e.message, "error");
   } finally {
     if (btn) btn.disabled = false;
+  }
+}
+
+// ── downloads ──────────────────────────────────────────────────────────────────
+async function startDownload(model) {
+  if (!model) { showToast("No model to download", "error"); return; }
+  try {
+    await apiPost("/api/download", { model: model });
+    state.downloads = state.downloads || {};
+    state.downloads[model] = { status: "pending", progress: 0, downloaded_bytes: 0, total_bytes: 0 };
+    renderProfileTable();
+  } catch (e) {
+    showToast("Download failed to start: " + e.message, "error");
+  }
+}
+
+async function cancelDownload(model) {
+  if (!model) return;
+  try {
+    await apiPost("/api/download/cancel", { model: model });
+    if (state.downloads[model]) {
+      state.downloads[model].status = "canceled";
+      state.downloads[model].progress = 0;
+      state.downloads[model].error = "Canceled by user";
+    }
+    renderProfileTable();
+  } catch (e) {
+    // 404 means nothing to cancel — fine
+    if (e.message.indexOf("404") === -1) {
+      showToast("Cancel failed: " + e.message, "error");
+    }
   }
 }
 

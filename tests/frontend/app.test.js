@@ -92,8 +92,10 @@ function loadApp() {
       `;window.__app = {
         getState: () => state,
         refreshAll, renderStatus, renderGpus,
+        renderProfileTable, renderDownloadCell,
         selectProfile,
         launch, stop,
+        startDownload, cancelDownload,
       };`
   );
   return window.__app;
@@ -668,5 +670,117 @@ describe("degraded state", () => {
     });
     expect(document.querySelector("#gpu-none").style.display).not.toBe("none");
     expect(document.querySelectorAll("#gpu-grid .gpu-card")).toHaveLength(0);
+  });
+});
+
+// -- model download UI ----------------------------------------------------
+
+const FIXTURE_DOWNLOADS = {
+  "ukisai/Swift-Qwen3.8-27B-GGUF:Q8_0": {
+    model_ref: "ukisai/Swift-Qwen3.8-27B-GGUF:Q8_0",
+    repo_id: "ukisai/Swift-Qwen3.8-27B-GGUF",
+    filename: "swift-qwen3.8-27b-q8_0.gguf",
+    status: "downloading",
+    progress: 52.3,
+    downloaded_bytes: 1326,
+    total_bytes: 2535,
+    started_at: 123456.789,
+    completed_at: null,
+    error: null,
+  },
+};
+
+const FIXTURE_PROFILES_WITH_DL = {
+  profiles: [
+    {
+      name: "qwen3.8-flash-next",
+      model: "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ4_XS",
+      cuda_devices: ["0"],
+      description: "daily driver",
+      params: { "-c": "16384", "--n-gpu-layers": "99" },
+      dflash2: false,
+      cached: true,
+    },
+    {
+      name: "qwen3.8-27b-swift",
+      model: "ukisai/Swift-Qwen3.8-27B-GGUF:Q8_0",
+      cuda_devices: ["0"],
+      description: "spec draft",
+      params: { "-c": "16384" },
+      dflash2: true,
+      cached: false,
+    },
+  ],
+};
+
+describe("download column", () => {
+  async function boot(routes) {
+    return bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": FIXTURE_STATUS,
+      "/api/gpus": FIXTURE_GUSPS,
+      "/api/profiles": FIXTURE_PROFILES_WITH_DL,
+      "/api/categories": FIXTURE_CATEGORIES,
+      "/api/downloads": FIXTURE_DOWNLOADS,
+      ...routes,
+    });
+  }
+
+  it("shows a Cached badge for a model that is already cached", async () => {
+    await boot({});
+    const rows = [...document.querySelectorAll("#profile-rows tr")];
+    const cachedCell = rows[0].querySelector(".col-dl");
+    expect(cachedCell.textContent).toContain("Cached");
+  });
+
+  it("shows a Download button for a model that is not cached", async () => {
+    await boot({ "/api/downloads": {} });
+    const rows = [...document.querySelectorAll("#profile-rows tr")];
+    const dlCell = rows[1].querySelector(".col-dl");
+    const btn = dlCell.querySelector(".btn-download");
+    expect(btn).toBeTruthy();
+    expect(btn.disabled).toBe(false);
+  });
+
+  it("shows a progress bar with percentage when actively downloading", async () => {
+    const a = await boot({});
+    a.refreshAll();
+    await window.__boot; // let async refresh complete
+    const rows = [...document.querySelectorAll("#profile-rows tr")];
+    const dlCell = rows[1].querySelector(".col-dl");
+    const bar = dlCell.querySelector(".dl-progress");
+    expect(bar).toBeTruthy();
+    const fill = dlCell.querySelector(".dl-fill");
+    expect(fill.style.width).toBe("52.3%");
+    const pct = dlCell.querySelector(".dl-pct");
+    expect(pct.textContent).toContain("52.3");
+    const sub = dlCell.querySelector(".dl-sub");
+    expect(sub.textContent).toContain("1 KB"); // 1326 bytes → 1 KB
+  });
+
+  it("startDownload posts to /api/download", async () => {
+    const a = await boot({
+      "POST /api/download": () => ({ status: "ok" }),
+    });
+    await a.startDownload("ukisai/Swift-Qwen3.8-27B-GGUF:Q8_0");
+    const call = window.fetch.mock.calls.find(
+      ([u]) => String(u).includes("/api/download") && u !== "/api/downloads",
+    );
+    expect(call).toBeTruthy();
+    const body = JSON.parse(call[1].body);
+    expect(body.model).toBe("ukisai/Swift-Qwen3.8-27B-GGUF:Q8_0");
+  });
+
+  it("cancelDownload posts to /api/download/cancel", async () => {
+    const a = await boot({
+      "POST /api/download/cancel": () => ({ status: "canceled" }),
+    });
+    await a.cancelDownload("ukisai/Swift-Qwen3.8-27B-GGUF:Q8_0");
+    const call = window.fetch.mock.calls.find(([u]) =>
+      String(u).includes("/api/download/cancel"),
+    );
+    expect(call).toBeTruthy();
+    const body = JSON.parse(call[1].body);
+    expect(body.model).toBe("ukisai/Swift-Qwen3.8-27B-GGUF:Q8_0");
   });
 });

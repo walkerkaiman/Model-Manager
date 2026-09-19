@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import asyncio
 import signal
 import subprocess
 import threading
@@ -33,16 +34,47 @@ from model_manager import (
     ModelManager,
     ModelProfile,
     PROJECT_ROOT,
+    DownloadState,
+    is_model_cached,
     find_dflash_addon,
     query_gpus,
     query_gpu_memory_breakdown,
     _estimate_kv_cache_gb,
     _explicit_kv_offload,
 )
+from model_downloader import DownloadManager
 from llama_params import param_registry
 
 app = FastAPI(title="Model Manager")
 mm = ModelManager()
+download_mgr = DownloadManager(mm)
+
+
+def _prefetch_uncached_models() -> None:
+    """Start background downloads for every profile model that isn't cached.
+
+    Called once on server startup when ``auto_download`` is enabled in the
+    global config.  Each ``start_download`` returns immediately (work runs
+    in a daemon thread), so this loop is effectively instantaneous.
+    """
+    try:
+        for name in mm.list_profiles():
+            try:
+                p = mm.load_profile(name)
+                model = p.model
+                if model and not mm.is_model_cached(model):
+                    download_mgr.start_download(model)
+            except Exception:
+                continue  # skip profiles that fail to load
+    except Exception:
+        pass  # never block server startup on prefetch
+
+
+@app.on_event("startup")
+async def _startup_prefetch() -> None:
+    """Pre-download uncached profile models on server startup."""
+    if mm.auto_download and not os.environ.get("MODEL_MANAGER_NO_PREFETCH"):
+        await asyncio.to_thread(_prefetch_uncached_models)
 
 # -- Static dashboard assets --------------------------------------------------
 
@@ -117,6 +149,11 @@ class CreateProfileRequest(BaseModel):
     dflash2: bool = False
 
 
+class DownloadRequest(BaseModel):
+    model: str
+    cache_dir: Optional[str] = None
+
+
 # -- API endpoints ------------------------------------------------------------
 
 @app.get("/", response_class=HTMLResponse)
@@ -132,8 +169,13 @@ async def index():
 
 
 @app.get("/api/gpus")
-async def get_gpus():
-    """Live GPU stats + server-side free-VRAM history for the dashboard."""
+def get_gpus():
+    """Live GPU stats + server-side free-VRAM history for the dashboard.
+
+    Sync (not async) because it shells out to nvidia-smi — a blocking
+    subprocess call. FastAPI runs sync handlers in a worker thread so
+    the event loop stays responsive.
+    """
     gpus = query_gpus()
 
     # KV cache currently allocated by the running model, sliced per GPU.
@@ -208,11 +250,14 @@ async def get_category_params(category: str):
 @app.get("/api/profiles")
 async def get_profiles():
     profiles = mm.list_profiles()
+    dl_states = download_mgr.get_all_states()
     result = []
     for name in profiles:
         try:
             p = mm.load_profile(name)
             est_vram = vram_estimate(p.model, dict(p.params or {}), p.cuda_devices)
+            dl = dl_states.get(p.model) or {}
+            cached = mm.is_model_cached(p.model) or dl.get("status") == "cached"
             result.append({
                 "name": name,
                 "model": p.model,
@@ -224,6 +269,8 @@ async def get_profiles():
                 "tasks": p.tasks,
                 "vram_est_gb_per_gpu": est_vram,
                 "kv_cache_gb": profile_kv_cache_gb(p),
+                "cached": cached,
+                "download": dl,
             })
         except Exception as e:
             result.append({"name": name, "error": str(e)})
@@ -235,6 +282,9 @@ async def get_profile(name: str):
     try:
         p = mm.load_profile(name)
         est_vram = vram_estimate(p.model, dict(p.params or {}), p.cuda_devices)
+        dl_states = download_mgr.get_all_states()
+        dl = dl_states.get(p.model) or {}
+        cached = mm.is_model_cached(p.model) or dl.get("status") == "cached"
         return {
             "name": p.name,
             "model": p.model,
@@ -245,6 +295,8 @@ async def get_profile(name: str):
             "tasks": p.tasks,
             "vram_est_gb_per_gpu": est_vram,
             "kv_cache_gb": profile_kv_cache_gb(p),
+            "cached": cached,
+            "download": dl,
         }
     except FileNotFoundError as e:
         raise HTTPException(404, str(e))
@@ -344,8 +396,35 @@ async def delete_profile(name: str):
     return {"status": "deleted", "name": name}
 
 
+@app.get("/api/downloads")
+async def get_downloads():
+    """Return the current state of all tracked downloads."""
+    return download_mgr.get_all_states()
+
+
+@app.post("/api/download")
+async def start_download(req: DownloadRequest):
+    """Start pre-downloading a model's GGUF file(s) to the HF cache."""
+    if not req.model or "/" not in req.model:
+        raise HTTPException(400, f"Expected a HuggingFace repo ref (org/repo[:file]), got: {req.model!r}")
+    try:
+        state = download_mgr.start_download(req.model)
+    except Exception as e:
+        raise HTTPException(500, f"Failed to start download: {e}")
+    return state.to_dict()
+
+
+@app.post("/api/download/cancel")
+async def cancel_download(req: DownloadRequest):
+    """Request cancellation of an in-progress download."""
+    ok = download_mgr.cancel_download(req.model)
+    if ok:
+        return {"status": "canceled", "model": req.model}
+    raise HTTPException(404, f"No active download for: {req.model}")
+
+
 @app.get("/api/status")
-async def get_status():
+def get_status():
     return mm.status()
 
 

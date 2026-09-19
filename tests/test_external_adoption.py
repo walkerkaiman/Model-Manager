@@ -81,7 +81,9 @@ def start_fake_server(port: int, extra_args=(), model="-hf", model_id="bartowski
     sleep_path = os.path.join(tempfile.gettempdir(), f"_fake_llama_sleep_{os.getpid()}.py")
     with open(sleep_path, "w") as f:
         f.write("import time\ntime.sleep(3600)\n")
-    argv = ["llama-server", sleep_path, "--host", "127.0.0.1", "--port", str(port)] + list(extra_args) + [model, model_id]
+    argv = ["llama-server", sleep_path, "--host", "127.0.0.1", "--port", str(port)] + list(extra_args)
+    if model is not None and model_id != "":   # opt-out: some tests need an ID-less cmdline (live /v1/models must fill it in)
+        argv += [model, model_id]
     proc = subprocess.Popen(
         argv,
         executable=sys.executable,  # /proc shows argv[0]='llama-server', real binary is python
@@ -233,13 +235,16 @@ def _live_models_handler(model_id):
     """Tiny local endpoint answering /v1/models with a fixed ID (and bare-OK for health)."""
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802
+        def do_GET(self):  # noqa: N802 — send_response MUST come before send_header; stdlib buffers headers until end_headers, and -w writes into _headers_buffer which only exists after start-response sent its head line (previously any headered path → ConnectionError/BadStatusLine)
             if urlparse(self.path).path == "/v1/models":
                 body = json.dumps({"object": "list", "data": [{"id": model_id, "object": "model"}]}).encode()
-                self.send_header("Content-Type", "application/json")
+                content_type = "application/json"
             else:  # /health and friends — liveness probes only
                 body = b""
+                content_type = None
             self.send_response(200)
+            if content_type:   # must come AFTER send_response (its status line sets _headers_buffer) and BEFORE end_headers flushes the block
+                self.send_header("Content-Type", content_type)
             self.end_headers()
             if body:
                 self.wfile.write(body)
@@ -272,12 +277,9 @@ def test_status_resolves_model_from_live_v1_models(tmp_path, monkeypatch):
     httpd = ThreadingHTTPServer(("127.0.0.1", port), _live_models_handler(expected))
 
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()   # required: BaseServer.shutdown() deadlocks if serve_forever never ran (documented in socketserver.BaseServer.shutdown)
     try:
-        ext = start_fake_server(port)  # argv deliberately carries no model flags at all — the live endpoint must tell us
-    except Exception:
-        httpd.shutdown()
-        raise
-    try:
+        ext = start_fake_server(port, model=None, model_id="")  # argv deliberately carries no model flags at all — the live endpoint must tell us
         m = _sandbox_on_port(tmp_path, monkeypatch, port)
         st = m.status()
         assert st["running"] is True
@@ -300,6 +302,8 @@ def test_status_keeps_cmdline_model_over_v1_models(tmp_path, monkeypatch):
     live_lies_id = "other-org/Some-Fake-Model-Q4.gguf"
 
     httpd = ThreadingHTTPServer(("127.0.0.1", port), _live_models_handler(live_lies_id))
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()   # required: BaseServer.shutdown() deadlocks if serve_forever never ran (documented in socketserver.BaseServer.shutdown)
     try:
         ext = start_fake_server(port, model="-hf", model_id=cmdline_id)  # cmdline carries -hf
     except Exception:

@@ -26,12 +26,25 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Any
+from typing import Optional, Any, Callable
+from uuid import uuid4
 
 import yaml
+
+try:  # huggingface_hub is needed for model downloads but optional at runtime
+    from huggingface_hub import HfApi, hf_hub_download, try_to_load_from_cache
+    import tqdm as tqdm_lib
+    _HF_AVAILABLE = True
+except ImportError:
+    _HF_AVAILABLE = False
+    HfApi: Any = None  # type: ignore[assignment]
+    hf_hub_download: Any = None  # type: ignore[assignment]
+    try_to_load_from_cache: Any = None  # type: ignore[assignment]
+    tqdm_lib: Any = None  # type: ignore[assignment]
 
 from llama_params import param_registry
 
@@ -83,14 +96,24 @@ def _estimate_kv_cache_gb(model_id: str, ctx_size: int) -> float:
 DUAL_GPU_THRESHOLD_GB: float = 23.0
 
 
-def _find_model_file(model_id: str) -> Optional[Path]:
-    """Find a local GGUF file for *model_id* in the HF cache."""
-    hf_cache = Path.home() / ".cache" / "huggingface" / "hub"
+def _find_model_file(model_id: str, cache_dir: Optional[Path] = None) -> Optional[Path]:
+    """Find a local GGUF file for *model_id* in the HF cache.
+
+    ``cache_dir`` is the HF cache *root* (defaults to ``~/.cache/huggingface``).
+    When None, the standard location is used. The ``hub`` sub-directory is
+    appended internally for the cache scan.
+    """
+    if cache_dir is None:
+        cache_dir = Path.home() / ".cache" / "huggingface" / "hub"
+    else:
+        cache_dir = Path(cache_dir)
+        if cache_dir.name != "hub":
+            cache_dir = cache_dir / "hub"
 
     repo = model_id.split(":")[0] if ":" in model_id else model_id
     # user/repo → models--user--repo (prefix match)
     safe_prefix = f"models--{repo.replace('/', '--')}"
-    candidates = [d for d in hf_cache.glob(safe_prefix + "*") if d.is_dir()]
+    candidates = [d for d in cache_dir.glob(safe_prefix + "*") if d.is_dir()]
 
     for repo_dir in candidates:
         for gguf in sorted(repo_dir.rglob("*.gguf"), key=lambda p: -p.stat().st_size):
@@ -363,6 +386,260 @@ def dflash_spec_env(config_dir: Optional[Path] = None) -> dict[str, str]:
     return dict(load_dflash_addons(config_dir)["spec_env"])
 
 
+# -- Model download -----------------------------------------------------------
+
+# Devnull sink for tqdm — we only care about the update() calls, not stderr output
+# (the server runs headless; tqdm would otherwise spam server logs on every chunk).
+_DEVNULL = open(os.devnull, "w")
+
+
+@dataclass
+class DownloadState:
+    """Mutable progress state for a single model download.
+
+    Updated by the download thread as chunks arrive; read by the API/UI
+    on every /api/downloads poll.
+    """
+    model_ref: str          # the llama.cpp -hf ref (repo:filename or repo:QUANT)
+    download_id: str        # uuid4 — stable across cancel/retry
+    repo_id: str = ""
+    filename: str = ""      # current file being fetched
+    files: list = field(default_factory=list)   # all files in this download
+    status: str = "pending"  # pending → downloading → cached / error / canceled
+    progress: float = 0.0    # 0–100
+    downloaded_bytes: int = 0
+    total_bytes: int = 0
+    started_at: float = 0.0
+    completed_at: Optional[float] = None
+    error: Optional[str] = None
+
+    def to_dict(self) -> dict:
+        return {
+            "model_ref": self.model_ref,
+            "download_id": self.download_id,
+            "repo_id": self.repo_id,
+            "filename": self.filename,
+            "files": self.files,
+            "status": self.status,
+            "progress": round(self.progress, 1),
+            "downloaded_bytes": self.downloaded_bytes,
+            "total_bytes": self.total_bytes,
+            "started_at": self.started_at,
+            "completed_at": self.completed_at,
+            "error": self.error,
+        }
+
+
+def parse_model_ref(model_ref: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """Parse an llama.cpp -hf model reference.
+
+    Handles three forms:
+      ``org/repo:filename.gguf`` → (repo_id, 'filename.gguf', None)
+      ``org/repo:QUANT``          → (repo_id, None, 'QUANT')   # quant tag, resolve at download
+      ``org/repo``                → (repo_id, None, None)     # bare repo — grab all GGUF
+      ``/local/path/file.gguf``   → (None, None, None)        # local file, nothing to download
+
+    Returns ``(repo_id, filename, quant_tag)``.
+    """
+    if "/" not in model_ref or model_ref.startswith("/") or model_ref.startswith("."):
+        return None, None, None  # local path or bare name
+    if ":" in model_ref:
+        repo_id, _, rest = model_ref.partition(":")
+        if ".gguf" in rest:
+            return repo_id, rest, None
+        return repo_id, None, rest  # quant tag (e.g. "Q8_0")
+    return model_ref, None, None  # bare repo
+
+
+def resolve_download_files(model_ref: str) -> list[str]:
+    """Resolve the GGUF file path(s) to download for a model ref.
+
+    Makes one network call to the Hugging Face API to list the repo's files.
+    Raises ``ValueError`` for local paths (nothing to download) and
+    ``RuntimeError`` when the repo has no matching ``.gguf`` files.
+    """
+    if not _HF_AVAILABLE:
+        raise ImportError("huggingface_hub is required for model downloads")
+
+    repo_id, filename, quant_tag = parse_model_ref(model_ref)
+    if repo_id is None:
+        raise ValueError(f"Not an HF reference (no repo path): {model_ref}")
+
+    api = HfApi()
+
+    if filename:
+        # Specific file requested (may be a shard). Expand all shards if sharded.
+        files = [filename]
+        shard_m = re.search(r"-\d{5}-of-\d{5}\.gguf$", filename)
+        if shard_m:
+            base = filename[: shard_m.start()]
+            all_files = api.list_repo_files(repo_id, repo_type="model")
+            shard_pat = re.compile(re.escape(base) + r"-\d{5}-of-\d{5}\.gguf$")
+            shards = sorted(f for f in all_files if shard_pat.match(f))
+            if len(shards) > 1:
+                files = shards
+        return files
+
+    # Quant tag or bare repo — list and filter
+    all_files = api.list_repo_files(repo_id, repo_type="model")
+    gguf = [f for f in all_files if f.endswith(".gguf") and "mmproj" not in f.lower()]
+
+    if quant_tag:
+        matches = sorted(f for f in gguf if quant_tag.lower() in f.lower())
+        if matches:
+            return matches
+    if gguf:
+        return sorted(gguf)
+    raise RuntimeError(f"No GGUF files found in repo: {repo_id}")
+
+
+def _file_size_from_api(repo_id: str, filename: str) -> int:
+    """Best-effort file size (bytes) via HF metadata — 0 if unknown."""
+    if not _HF_AVAILABLE:
+        return 0
+    api = HfApi()
+    try:
+        info = api.model_info(repo_id, repo_type="model", files_metadata=True)
+        for sib in info.siblings or []:
+            if sib.rfilename == filename:
+                return getattr(sib, "size", 0) or 0
+    except Exception:
+        return 0
+    return 0
+
+
+def _make_progress_tqdm(on_progress: Callable[[int, int], None]):
+    """Build a tqdm subclass that reports ``(downloaded_bytes, total_bytes)``
+    via *on_progress* on every ``update()`` call.
+
+    The class inherits from ``tqdm.std.tqdm`` (which is NOT HF's internal
+    ``hf_tqdm``), so huggingface_hub's ``_create_progress_bar`` treats it
+    as an external class: it calls ``cls(**kwargs)`` without injecting
+    ``disable``/``name``. We force ``disable=True`` to suppress stderr output
+    in the server, then override ``update`` to always fire the callback —
+    even when the bar is disabled, unlike vanilla tqdm which skips ``self.n``.
+    """
+    cb = on_progress
+
+    class _FileProgressTqdm(tqdm_lib.std.tqdm):
+        def __init__(self, *args, **kwargs):
+            kwargs["disable"] = True
+            kwargs.setdefault("file", _DEVNULL)
+            super().__init__(*args, **kwargs)
+
+        def update(self, n=1):
+            # tqdm skips self.n when disabled, so we track it ourselves.
+            self.n += n
+            total = self.total if self.total else 0
+            cb(self.n, total)
+
+    return _FileProgressTqdm
+
+
+def is_model_cached(model_ref: str, cache_dir: Optional[Path] = None) -> bool:
+    """Check if *model_ref*'s GGUF file(s) are already in the HF cache (no network).
+
+    ``cache_dir`` is the HF cache *root* (e.g. ``~/.cache/huggingface``); the
+    ``hub`` sub-directory is resolved internally.
+
+    For a specific-file ref (``repo:file.gguf``) the individual file is verified
+    via ``huggingface_hub.try_to_load_from_cache``.  For quant-tag or bare-repo
+    refs the first GGUF found in the repo's cache dir (``_find_model_file``)
+    is considered sufficient.
+    """
+    repo_id, filename, _ = parse_model_ref(model_ref)
+    if repo_id is None:
+        return Path(model_ref).exists()  # local path — check filesystem
+
+    # Normalise to cache root → hub dir
+    if cache_dir is None:
+        cache_root = Path.home() / ".cache" / "huggingface"
+    else:
+        cache_root = Path(cache_dir)
+    hub_dir = cache_root / "hub" if cache_root.name != "hub" else cache_root
+
+    if filename and ".gguf" in filename:
+        if not _HF_AVAILABLE:
+            return _find_model_file(model_ref, hub_dir) is not None
+        try:
+            cached = try_to_load_from_cache(
+                repo_id, filename,
+                cache_dir=str(hub_dir),
+                repo_type="model",
+            )
+            return cached is not None
+        except Exception:
+            return _find_model_file(model_ref, hub_dir) is not None
+
+    return _find_model_file(model_ref, hub_dir) is not None
+
+
+def download_model(
+    model_ref: str,
+    on_progress: Optional[Callable[[int, int, str, int, int], None]] = None,
+    cache_dir: Optional[Path] = None,
+) -> list[str]:
+    """Download a model's GGUF file(s) to the HF cache.
+
+    ``on_progress(downloaded_bytes, total_bytes, filename, file_num, total_files)``
+    is called as chunks arrive. ``total_bytes`` is the aggregate size across all
+    files so the callback always has a consistent denominator.
+
+    Returns the list of paths to the downloaded file(s).
+    """
+    if not _HF_AVAILABLE:
+        raise ImportError("huggingface_hub is required — install with: pip install huggingface-hub")
+
+    repo_id, filename, _ = parse_model_ref(model_ref)
+    files = resolve_download_files(model_ref)
+    if not files:
+        raise ValueError(f"Cannot download — not an HF reference: {model_ref}")
+
+    # Normalise cache_dir → HF hub dir (hf_hub_download stores under cache_dir/models– –org–repo)
+    if cache_dir is None:
+        cache_root = Path.home() / ".cache" / "huggingface"
+    else:
+        cache_root = Path(cache_dir)
+    hub_dir = cache_root / "hub" if cache_root.name != "hub" else cache_root
+
+    # Fetch per-file sizes for aggregate progress
+    api = HfApi()
+    file_sizes: dict[str, int] = {}
+    try:
+        info = api.model_info(repo_id, files_metadata=True)
+        for sib in info.siblings or []:
+            if sib.rfilename in files:
+                file_sizes[sib.rfilename] = getattr(sib, "size", 0) or 0
+    except Exception:
+        pass
+    total_bytes = sum(file_sizes.get(f, 0) for f in files)
+
+    downloaded_so_far = 0
+    results: list[str] = []
+
+    for idx, fname in enumerate(files, 1):
+        fsize = file_sizes.get(fname, 0)
+
+        def _cb(d: int, t: int):
+            if on_progress is not None:
+                on_progress(downloaded_so_far + d, total_bytes if total_bytes else t, fname, idx, len(files))
+
+        path = hf_hub_download(
+            repo_id, fname,
+            cache_dir=str(hub_dir),
+            repo_type="model",
+            force_download=False,  # let hf_hub resume .incomplete partials
+            tqdm_class=_make_progress_tqdm(_cb),  # type: ignore[arg-type]
+        )
+        results.append(str(path))
+        downloaded_so_far += fsize
+
+    # Final 100%
+    if on_progress is not None and total_bytes:
+        on_progress(total_bytes, total_bytes, "", len(files), len(files))
+    return results
+
+
 # -- Constants ----------------------------------------------------------------
 
 PROJECT_ROOT = Path(__file__).parent
@@ -385,6 +662,7 @@ DEFAULT_GLOBAL_CONFIG: dict[str, Any] = {
     "host": "127.0.0.1",
     "port": 8080,
     "hf_cache_dir": str(Path.home() / ".cache" / "huggingface"),
+    "auto_download": True,  # pre-fetch uncached models on server startup
 }
 
 
@@ -848,6 +1126,18 @@ class ModelManager:
                     break  # first --port wins; it's the server's listen port
         return None
 
+    def _live_model_id(self) -> Optional[str]:
+        """Ask this server's own /v1/models for its loaded model id (best-effort)."""
+        import urllib.request
+        url = f"http://{self.host}:{self.port}/v1/models"
+        try:
+            with urllib.request.urlopen(url, timeout=2.0) as resp:
+                data = json.loads(resp.read().decode() or "{}")
+            ids = [m.get("id") for m in (data.get("data") or []) if m.get("id")]
+            return ids[0] if ids else None
+        except Exception:
+            return None
+
     def _adopt_external_if_present(self) -> bool:
         """Adopt an out-of-band llama-server serving our port, best-effort.
 
@@ -930,6 +1220,9 @@ class ModelManager:
             else:
                 i += 1
 
+        if model_id is None:
+            # No -hf/--model on cmdline (manual launch): ask the live server what it's running — /v1/models knows regardless of how we started. Best-effort; a probe failure just means "not adopted".
+            model_id = self._live_model_id()
         if model_id is None:
             return False  # can't estimate KV without a model — don't adopt blindly
 
@@ -1333,6 +1626,35 @@ class ModelManager:
         output_path.chmod(0o755)
         print(f"Generated script: {output_path}")
         return output_path
+
+    # -- Model download --------------------------------------------------------
+
+    @property
+    def cache_dir(self) -> str:
+        """HF cache root directory (from config or default)."""
+        return self._config.get("hf_cache_dir", str(Path.home() / ".cache" / "huggingface"))
+
+    @property
+    def auto_download(self) -> bool:
+        """Whether the server should pre-fetch uncached models on startup."""
+        return self._config.get("auto_download", True)
+
+    def is_model_cached(self, model_ref: str) -> bool:
+        """Check if *model_ref* is already downloaded to the HF cache (no network)."""
+        return is_model_cached(model_ref, Path(self.cache_dir))
+
+    def download_model(
+        self,
+        model_ref: str,
+        on_progress: Optional[Callable[[int, int, str, int, int], None]] = None,
+    ) -> list[str]:
+        """Download a model's GGUF file(s) to the HF cache.
+
+        ``on_progress(downloaded_bytes, total_bytes, filename, file_num, total_files)``
+        is called as chunks arrive. After the call completes the model is
+        ready for instant launch — llama.cpp will find the cached file(s).
+        """
+        return download_model(model_ref, on_progress, Path(self.cache_dir))
 
     # -- Config helpers --------------------------------------------------------
 
