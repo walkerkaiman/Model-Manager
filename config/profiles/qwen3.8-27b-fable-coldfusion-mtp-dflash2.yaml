@@ -1,0 +1,46 @@
+-c: '262144'
+-ngl: auto
+-fa: 'on'
+-ctk: q8_0
+-ctv: q8_0
+--reasoning: 'on'
+--no-reasoning-preserve: true
+--repeat-penalty: '1.1'
+--temp: '1.0'
+--top-k: '20'
+--top-p: '0.95'
+# Registry default is --spec-draft-device CUDA1 (dual-GPU). On a single card
+# CUDA1 does not exist, so pin the 1.14 GB draft to CUDA0 explicitly. Profile
+# params win over registry defaults in to_command(), so this overrides CUDA1.
+--spec-draft-device: CUDA0
+cuda_devices:
+- '0'
+description: "DavidAU Qwen3.8-27B-Turbo Fable Cold Fusion (Heretic-Uncensored) NEO-CODER-MAX MTP @ Q4_K_M - single-GPU (GPU0) + DFlash2 spec-draft. Base Q4_K_M ~17 GB + the 1.14 GB incoai Qwen3.8-27B-DFlash2-Q4_K_M draft (~20 GB total) fit one RTX 3090; KV spills to RAM via --kv-offload so the full 262k ctx is usable. Exact file ref (repo ships both MTP and non-MTP Q4_K_M) -> -hff -MTP-Q4_K_M.gguf verbatim. dflash2 ON with --spec-draft-device CUDA0 overriding the registry CUDA1 default; draft is too small to justify a second card. Launches under the DFlash2 llama build (MM.dflash2_bin). Reasoning unrestricted (--reasoning on / --no-reasoning-preserve, no --reasoning-budget cap); --reasoning-effort omitted (invalid on llama.cpp 10360)."
+dflash2: true
+kv_offload: true
+model: DavidAU/Qwen3.8-27B-TURBO-Fable-Cold-Fusion-735-882-Heretic-Uncensored-NEO-CODER-MAX-MTP-GGUF:Qwen3.8-27B-TurboFCFusion-735-882-Here-Uncen-NEO-CODER-MAX-MTP-Q4_K_M.gguf
+tasks:
+  coding:
+    --temp: '0.7'
+    --top-p: '0.8'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '1.5'
+    --repeat-penalty: '1.1'
+  philosophy:
+    --temp: '1.0'
+    --top-p: '0.95'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '0.0'
+    --repeat-penalty: '1.1'
+  # Tool-call mode — no reasoning at all; emit the call, run the tool, done.
+  # Deterministic low-temp sampling for well-formed JSON arguments (ComfyUI orchestration).
+  toolcall:
+    --temp: '0.3'
+    --top-p: '0.8'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '0.0'
+    --repeat-penalty: '1.0'
+    --reasoning: 'off'
