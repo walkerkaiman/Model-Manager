@@ -248,7 +248,6 @@ function renderProfileTable() {
       "<td>" + gpuTag + "</td>" +
       "<td>" + dflash + "</td>" +
       renderDownloadCell(p) +
-      '<td class="col-action"><button class="btn-mini" type="button">Select</button></td>' +
       "</tr>";
   }).join("");
 
@@ -270,9 +269,9 @@ function renderProfileTable() {
       startDownload(target.getAttribute("data-dl-model"));
       return;
     }
-    // Row click → Select (but not when clicking action/download buttons).
+    // Row click → Select (but not when clicking download buttons).
     var tr = target.closest("tr");
-    if (tr && !target.closest(".col-dl") && !target.closest(".col-action")) {
+    if (tr && !target.closest(".col-dl")) {
       selectProfile(tr.getAttribute("data-profile"));
     }
   });

@@ -380,7 +380,6 @@ a.btn-hf:hover { filter: brightness(1.25); }
 .tag-on { background: var(--status-success-bg); color: var(--status-success); }
 .tag-off { background: var(--status-idle-bg); color: var(--text-muted); }
 
-.col-action { width: 80px; text-align: right; }
 .col-dl { width: 170px; text-align: center; }
 
 /* Download badges */
