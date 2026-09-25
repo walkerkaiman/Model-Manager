@@ -300,6 +300,8 @@ async def get_profile(name: str):
         }
     except FileNotFoundError as e:
         raise HTTPException(404, str(e))
+    except ValueError as e:  # invalid profile name
+        raise HTTPException(400, str(e))
 
 
 def profile_kv_cache_gb(p: "ModelProfile") -> Optional[float]:
@@ -386,13 +388,19 @@ async def create_profile(req: CreateProfileRequest):
         params=req.params,
         dflash2=req.dflash2,
     )
-    mm.save_profile(p)
+    try:
+        mm.save_profile(p)
+    except ValueError as e:  # invalid profile name (path traversal guard)
+        raise HTTPException(400, str(e))
     return {"status": "created", "name": req.name}
 
 
 @app.delete("/api/profiles/{name}")
 async def delete_profile(name: str):
-    mm.delete_profile(name)
+    try:
+        mm.delete_profile(name)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     return {"status": "deleted", "name": name}
 
 

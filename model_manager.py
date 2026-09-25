@@ -69,6 +69,10 @@ QUANT_BITS_PER_WEIGHT: dict[str, float] = {
 # This is the fixed overhead that does NOT scale with context size.
 GPU_OVERHEAD_GB = 2.0
 
+# Profile names become filenames under config/profiles/ — letters, digits,
+# '.', '_', '-' only, starting alphanumeric (ModelManager._profile_path).
+_PROFILE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
 # KV cache memory scales with context size.  For GQA models the KV cache is:
 #   2 * n_layers * n_ctx * n_kv_heads * head_dim * bytes_per_element
 # We don't have the exact architecture for every model, so we use a
@@ -981,9 +985,20 @@ class ModelManager:
                 profiles.append(name)
         return sorted(profiles)
 
+    def _profile_path(self, name: str) -> Path:
+        """Resolve a profile NAME to its YAML path, rejecting anything that could
+        escape profiles_dir. The API is LAN-reachable (phone control), so a name
+        like '../../x' must never become a filesystem path."""
+        if not isinstance(name, str) or not _PROFILE_NAME_RE.fullmatch(name) or ".." in name:
+            raise ValueError(
+                f"Invalid profile name {name!r}: use letters, digits, '.', '_', '-' "
+                "(must start with a letter or digit, no '..')"
+            )
+        return self.profiles_dir / f"{name}.yaml"
+
     def load_profile(self, name: str) -> ModelProfile:
         """Load a profile by name from the profiles directory."""
-        path = self.profiles_dir / f"{name}.yaml"
+        path = self._profile_path(name)
         if not path.exists():
             raise FileNotFoundError(f"Profile not found: {name}")
         with open(path, encoding="utf-8") as f:
@@ -992,14 +1007,14 @@ class ModelManager:
 
     def save_profile(self, profile: ModelProfile) -> None:
         """Save a profile to the profiles directory."""
+        path = self._profile_path(profile.name)
         self.profiles_dir.mkdir(parents=True, exist_ok=True)
-        path = self.profiles_dir / f"{profile.name}.yaml"
         with open(path, "w", encoding="utf-8") as f:
             yaml.dump(profile.to_dict(), f, default_flow_style=False, sort_keys=True)
 
     def delete_profile(self, name: str) -> None:
         """Delete a profile by name."""
-        path = self.profiles_dir / f"{name}.yaml"
+        path = self._profile_path(name)
         if path.exists():
             path.unlink()
 
@@ -1184,6 +1199,7 @@ class ModelManager:
                     break
 
         params: dict[str, Any] = {}
+        raw_keys: set[str] = set()   # flags exactly as typed on the cmdline
         model_id: Optional[str] = None
         i = parse_from
         while i < len(args):
@@ -1209,6 +1225,7 @@ class ModelManager:
                 if nxt is not None and not nxt.startswith("-"):
                     val, consumed = nxt, i + 2
                 params.setdefault(a, val)          # raw form (-c / --tensor-split)
+                raw_keys.add(a)
                 long_form = "--" + flag if a.startswith("--") else None
                 if long_form is None:              # short form: resolve canonical
                     pdef = param_registry.by_short(f"-{flag}") \
@@ -1226,12 +1243,15 @@ class ModelManager:
         if model_id is None:
             return False  # can't estimate KV without a model — don't adopt blindly
 
-        # Reconstruct cuda_devices: the split entry COUNT = number of pinned
-        # cards (entries are weights, e.g. "1,1"); card indices follow the
-        # launch() rule — all visible GPUs lowest-first for a dual split,
-        # GPU 0 when no split is present.
+        # Reconstruct cuda_devices. Ground truth is the adopted process's own
+        # CUDA_VISIBLE_DEVICES (manual/MM launches pin cards that way). Only
+        # when it is unset: split entry COUNT = number of pinned cards, else
+        # every visible GPU.
+        cuda_devices = self._process_cuda_devices(pid)
         ts = params.get("tensor-split") or params.get("--tensor-split")
-        if ts and "," in str(ts):
+        if cuda_devices:
+            pass  # the process's own CUDA_VISIBLE_DEVICES is ground truth
+        elif ts and "," in str(ts):
             n_split = len([s for s in str(ts).split(",") if s.strip()])
             cuda_devices = [str(g["index"]) for g in query_gpus()][:n_split] or None
         else:
@@ -1246,11 +1266,30 @@ class ModelManager:
             "task": None,
             "model": model_id,
             "cuda_devices": [str(d) for d in cuda_devices],
-            "params": {k: v for k, v in params.items() if not str(k).startswith("--")},
+            # Persist flags AS TYPED (short or long) — dropping every '--' key
+            # lost long-form launches (--ctx-size 262144 read back as 8192).
+            "params": {k: v for k, v in params.items() if k in raw_keys},
             "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         })
         print(f"  Adopted externally launched llama-server (PID: {pid}, model: {model_id})")
         return True
+
+    @staticmethod
+    def _process_cuda_devices(pid: int) -> Optional[list[str]]:
+        """CUDA_VISIBLE_DEVICES of a live process as a card list, or None when
+        unset/unreadable. Empty string means 'no GPUs' -> also None (callers
+        fall back to their heuristics rather than report zero cards)."""
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                env = f.read().split(b"\0")
+        except OSError:
+            return None
+        for entry in env:
+            if entry.startswith(b"CUDA_VISIBLE_DEVICES="):
+                val = entry.split(b"=", 1)[1].decode(errors="replace")
+                cards = [c.strip() for c in val.split(",") if c.strip()]
+                return cards or None
+        return None
 
     def is_running(self) -> bool:
         """Check if a llama serve instance is currently running."""
@@ -1408,9 +1447,10 @@ class ModelManager:
     ) -> Optional[subprocess.Popen]:
         """Launch a llama serve instance.
 
-        GPU assignment is automatic based on estimated VRAM:
-          <23 GB → single GPU 0 (no tensor split)
-          ≥23 GB → dual GPU with --tensor-split 1,1
+        GPU assignment is automatic based on estimated VRAM (unless the profile
+        pins cuda_devices): fits one card's free VRAM → that card; otherwise
+        both cards via CUDA_VISIBLE_DEVICES, with NO --tensor-split (llama's
+        memory fitter places layers; a pinned split disables it).
 
         *task* selects a task mode from the profile's `tasks:` section —
         its raw llama.cpp flags merge on top of the base params. Profiles
@@ -1452,7 +1492,8 @@ class ModelManager:
         # Auto GPU assignment based on model VRAM estimate.
         # If the profile explicitly sets cuda_devices, respect it — the user
         # knows which card(s) they want.  Only auto-assign when unset.
-        ctx_size = int(profile.params.get("--ctx-size", profile.params.get("--n-gpu-layers") or 8192))
+        raw_ctx = str(profile.params.get("--ctx-size") or profile.params.get("-c") or "").strip()
+        ctx_size = int(raw_ctx) if raw_ctx.isdigit() else 8192
         vram_gb = estimate_model_vram(profile.model, ctx_size=ctx_size)
 
         if profile.cuda_devices:
@@ -1464,14 +1505,14 @@ class ModelManager:
                 tensor_split = None
                 profile.params.pop("--tensor-split", None)
         else:
-            cuda_list, tensor_split = auto_assign_gpu(vram_gb)
+            cuda_list, _split = auto_assign_gpu(vram_gb)
             profile.cuda_devices = cuda_list
-
-            # Enforce: strip --tensor-split if single GPU, add it if dual
-            if tensor_split is None:
+            # Never auto-pin --tensor-split: a user-set split makes llama's
+            # memory fitter abort ("tensor_split already set by user") and OOM
+            # under VRAM pressure. Dual GPU comes from CUDA_VISIBLE_DEVICES; the
+            # fitter balances layers itself. Single-card: drop any stale split.
+            if len(cuda_list) < 2:
                 profile.params.pop("--tensor-split", None)
-            else:
-                profile.params["--tensor-split"] = tensor_split
 
         # KV cache strategy: all models use --kv-offload (GPU-first, spill
         # to RAM only when there isn't enough VRAM).  This prevents OOM on
@@ -1581,14 +1622,34 @@ class ModelManager:
         profile_name: Optional[str] = None,
         model: Optional[str] = None,
         extra_params: Optional[dict[str, Any]] = None,
+        task: Optional[str] = None,
     ) -> Optional[subprocess.Popen]:
-        """Restart the running instance."""
+        """Restart the running instance.
+
+        With no profile/model given, relaunches what is running now (profile +
+        task from the launch snapshot). The profile/task pair is validated
+        BEFORE the old server is killed, so a bad task never leaves the port
+        down (every shipped profile declares tasks and requires one).
+        """
+        if not profile_name and not model:
+            state = self._read_state() or {}
+            prev = state.get("profile")
+            if prev and prev not in ("external", "inline"):
+                profile_name = prev
+                task = task or state.get("task")
+            elif state.get("model"):
+                model = state["model"]
+            else:
+                raise ValueError("Nothing to restart: no profile/model given and no launch snapshot")
+        if profile_name:
+            self.load_profile(profile_name).task_params(task)  # raises ValueError early
         self.stop(force=True)
         time.sleep(1)
         return self.launch(
             profile_name=profile_name,
             model=model,
             extra_params=extra_params,
+            task=task,
         )
 
     # -- Shell script generation ------------------------------------------------

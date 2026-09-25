@@ -174,8 +174,9 @@ def test_api_gpus_carries_kv_summary_and_per_gpu(client, monkeypatch):
         "params": {"-c": "131072"},
         "started_at": "2026-08-24T00:00:00Z",
     }
-    (mm_mod.PROJECT_ROOT / ".llama-server-state.json").write_text(json.dumps(state))
-    (mm_mod.PROJECT_ROOT / ".llama-server-pid").write_text("999")
+    # conftest redirects srv.mm's runtime files to tmp — NEVER the live ones.
+    srv.mm.state_file.write_text(json.dumps(state))
+    srv.mm.pid_file.write_text("999")
     # The PID isn't a real process; pretend it's running for the allocation math.
     monkeypatch.setattr(srv.mm, "is_running", lambda: True)
 
@@ -193,16 +194,19 @@ def test_api_gpus_carries_kv_summary_and_per_gpu(client, monkeypatch):
         assert kv["kv_total_gb"] > 0
         assert kv["kv_on_gpu_gb"] + kv["kv_ram_gb"] == pytest.approx(kv["kv_total_gb"])
     finally:
-        (mm_mod.PROJECT_ROOT / ".llama-server-state.json").unlink(missing_ok=True)
-        (mm_mod.PROJECT_ROOT / ".llama-server-pid").unlink(missing_ok=True)
+        srv.mm.state_file.unlink(missing_ok=True)
+        srv.mm.pid_file.unlink(missing_ok=True)
 
 
 def test_profile_endpoints_carry_kv_cache_gb(client, tmp_path, monkeypatch):
     import yaml
-    import model_manager as mm_mod
+    import model_manager_server as srv
 
-    profile_dir = mm_mod.PROFILES_DIR
+    # Temp profiles dir — a real config/profiles/kvprof.yaml would flash onto
+    # the live dashboard mid-run.
+    profile_dir = tmp_path / "profiles"
     profile_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(srv.mm, "profiles_dir", profile_dir)
     (profile_dir / "kvprof.yaml").write_text(yaml.safe_dump({
         "name": "kvprof",
         "model": "bartowski/Qwen3.8-27B-GGUF:Q5_K_L",

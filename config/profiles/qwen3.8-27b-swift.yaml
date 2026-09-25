@@ -2,11 +2,11 @@
 -ngl: auto
 -ngld: '99'
 -sm: 'layer'
--ts: '1,1'
+# No -ts: a pinned tensor split disables llama's memory fitter (OOM under VRAM
+# pressure). Dual GPU comes from cuda_devices + -ngld; the fitter splits layers.
 -fa: 'on'
 -ctk: q8_0
 -ctv: q8_0
---flash-attn: 'on'
 --reasoning: 'on'
 --no-reasoning-preserve: true
 --repeat-penalty: '1.1'
@@ -32,7 +32,6 @@ tasks:
     --min-p: '0.0'
     --presence-penalty: '1.5'
     --repeat-penalty: '1.1'
-    --reasoning-effort: low
   philosophy:
     --temp: '1.0'
     --top-p: '.95'
@@ -40,7 +39,6 @@ tasks:
     --min-p: '0.0'
     --presence-penalty: '0.0'
     --repeat-penalty: '1.1'
-    --reasoning-effort: medium
   # Tool-call mode — JEV/System-One strategy (see skill jev-style-local-decisions):
   # zero thinking, greedy deterministic emission of the call/typed answer; parallel
   # slots (-np) give Jev's "independent questions in one pass" semantics via shared

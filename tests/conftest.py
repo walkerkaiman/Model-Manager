@@ -11,6 +11,7 @@ in per-instance (see the `sandbox` fixture in test_external_adoption.py).
 """
 
 import os
+import sys
 
 import pytest
 
@@ -19,6 +20,31 @@ import pytest
 # kick it off — the suite hung on a live 18 GB pull the first time a shipped
 # profile wasn't in the local cache. Set before any test imports the server.
 os.environ.setdefault("MODEL_MANAGER_NO_PREFETCH", "1")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_runtime_files(tmp_path, monkeypatch):
+    """Never let a test touch the LIVE .llama-server-{pid,state.json,log}.
+
+    Launch-path tests used to write pid 99999 / profile 'test-single' into the
+    real state file, making the running dashboard mis-report the live server.
+    Redirect the module constants (read by every new ModelManager) AND the
+    already-built server singleton, if the server module has been imported.
+    """
+    import model_manager as mm_mod
+    rt = tmp_path / "_runtime"
+    rt.mkdir()
+    paths = {"pid_file": rt / ".llama-server-pid",
+             "state_file": rt / ".llama-server-state.json",
+             "log_file": rt / ".llama-server.log"}
+    monkeypatch.setattr(mm_mod, "PID_FILE", paths["pid_file"])
+    monkeypatch.setattr(mm_mod, "STATE_FILE", paths["state_file"])
+    monkeypatch.setattr(mm_mod, "LOG_FILE", paths["log_file"])
+    srv = sys.modules.get("model_manager_server")
+    if srv is not None:
+        for attr, p in paths.items():
+            monkeypatch.setattr(srv.mm, attr, p)
+    yield
 
 
 @pytest.fixture(autouse=True)

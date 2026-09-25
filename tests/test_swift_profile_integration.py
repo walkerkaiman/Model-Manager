@@ -70,23 +70,31 @@ def test_task_lanes_match_flash_next_profile():
     for task in ("coding", "philosophy", "toolcall"):
         s, f = swift.task_params(task), fnext.task_params(task)
         diff_keys = {k for k in (set(s) | set(f)) - BASE_LEVEL if str(s.get(k)) != str(f.get(k))}
-        # --reasoning-effort is the one intentional per-lane extra on this 27B tune; handled below.
-        diff_keys.discard("--reasoning-effort")
         assert not diff_keys, f"task '{task}' diverges from flash-next lane policy on: {diff_keys}"
 
 
-def test_reasoning_effort_lanes_documented():
-    """The deliberate delta vs flash-next: swift 27B lanes pin reasoning effort per task (low/medium/off)."""
+def test_coding_and_philosophy_reasoning_uncapped():
+    """Policy: never cap reasoning on Qwen 3.8 coding/philosophy lanes."""
     m = _manager()
     p = m.load_profile(PROFILE_NAME)
-    assert str(p.task_params("coding").get("--reasoning-effort")) == "low"
-    assert str(p.task_params("philosophy").get("--reasoning-effort")) == "medium"
+    for task in ("coding", "philosophy"):
+        tp = p.task_params(task)
+        assert "--reasoning-effort" not in tp and "--reasoning-budget" not in tp, (task, tp)
 
 
-def test_dual_split_flags_present():
+def test_dual_gpu_without_pinned_tensor_split():
+    """Dual GPU via CUDA_VISIBLE_DEVICES; NO -ts (it disables llama's memory fitter)."""
     m = _manager()
     p = m.load_profile(PROFILE_NAME)
     cmd, env = p.to_command(m.llama_bin, m.host, m.port, m.dflash2_bin)
     assert env.get("CUDA_VISIBLE_DEVICES") == "0,1"
     s = " ".join(cmd)
-    assert "-sm layer" in s and "-ts 1,1" in s
+    assert "-sm layer" in s
+    assert "-ts" not in cmd and "--tensor-split" not in cmd
+
+
+def test_flash_attn_set_once():
+    m = _manager()
+    p = m.load_profile(PROFILE_NAME)
+    cmd, _env = p.to_command(m.llama_bin, m.host, m.port, m.dflash2_bin)
+    assert (cmd.count("-fa") + cmd.count("--flash-attn")) == 1, cmd
