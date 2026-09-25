@@ -113,6 +113,19 @@ The page polls `/api/gpus` + `/api/status` every 5 s. Dark/light theme toggle
 is persisted in `localStorage`; on narrow screens the sidebar becomes a
 hamburger-driven overlay.
 
+### Hosted tools
+
+`tools_integration.py` mounts optional tools into this server; `GET /api/tools`
+lists them with `available` + `reason`. Unavailable tools vanish from the topbar.
+
+- **Sculpt Studio** at `/sculpt/` — image → native Blender clay sculpt (repo
+  `blender-image-sculpt`). Its *Ask AI* sculptor calls the model this manager
+  serves (`http://127.0.0.1:<port>`), so load a vision-capable profile.
+  Repo lookup: `$SCULPT_STUDIO_REPO` → `sculpt_repo:` in
+  `config/model_manager.yaml` → sibling-folder discovery. Blender passes run as
+  children of this server, so restarting `model-manager.service` interrupts a
+  running pass (it is marked crashed on restart).
+
 ## Tests
 
 ```

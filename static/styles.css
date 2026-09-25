@@ -224,6 +224,12 @@ input::placeholder { color: var(--text-faint); }
 a.btn-hf { text-decoration: none; border-color: var(--accent-purple); color: var(--accent-purple); font-size: 12.5px; white-space: nowrap; flex-shrink: 0; }
 a.btn-hf:hover { filter: brightness(1.25); }
 
+/* Hosted tools (topbar) */
+.tool-nav { display: flex; gap: 8px; flex-wrap: wrap; }
+a.btn-tool { text-decoration: none; background: rgba(255, 114, 67, 0.14); color: var(--accent-orange);
+  border-color: rgba(255, 114, 67, 0.35); font-size: 13px; min-height: 40px; display: inline-flex; align-items: center; }
+a.btn-tool:hover { filter: brightness(1.2); }
+
 /* ═══════════════ GPU cards ═══════════════ */
 
 .gpu-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }

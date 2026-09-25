@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import asyncio
 import signal
 import subprocess
@@ -44,6 +45,7 @@ from model_manager import (
 )
 from model_downloader import DownloadManager
 from llama_params import param_registry
+from tools_integration import mount_tools
 
 app = FastAPI(title="Model Manager")
 mm = ModelManager()
@@ -80,6 +82,16 @@ async def _startup_prefetch() -> None:
 
 STATIC_DIR = PROJECT_ROOT / "static"
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+def _llm_url() -> str:
+    """Where tools reach the model this manager serves (0.0.0.0 → loopback)."""
+    host = mm.host if mm.host not in (None, "", "0.0.0.0") else "127.0.0.1"
+    return f"http://{host}:{mm.port}"
+
+
+# Hosted tools (Sculpt Studio at /sculpt/) — discovered at runtime, optional.
+TOOLS = mount_tools(app, mm._config, PROJECT_ROOT, _llm_url)
 
 
 @app.middleware("http")
@@ -161,6 +173,8 @@ async def index():
     """Serve index.html with mtime/size version tokens on the asset tags so a
     browser edit-then-reload always picks up fresh CSS/JS (no stale-cache bugs)."""
     html = (STATIC_DIR / "index.html").read_text()
+    if not any(t["id"] == "sculpt" and t["available"] for t in TOOLS):
+        html = re.sub(r"<!-- tool:sculpt -->.*?<!-- /tool:sculpt -->", "", html, flags=re.S)
     for name in ("styles.css", "app.js"):
         old, new = f"/static/{name}", f"/static/{name}?v={_asset_ver(name)}"
         assert old in html, f"asset tag missing from index.html: {old}"
@@ -482,6 +496,12 @@ async def stop(force: bool = False):
 async def get_params_static():
     """Return the static params JSON for the frontend."""
     return JSONResponse(content=json.loads(PARAMS_JSON))
+
+
+@app.get("/api/tools")
+async def get_tools():
+    """Tools hosted in this dashboard and whether each one mounted."""
+    return TOOLS
 
 
 @app.get("/api/config")
