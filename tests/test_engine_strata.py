@@ -1,7 +1,10 @@
 """Engine field tests — strata launch path."""
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import yaml
@@ -170,6 +173,45 @@ def test_launch_llama_state_gets_engine_key(tmp_path, monkeypatch):
     mgr.launch(profile_name="l", background=True)
     state = json.loads(mm.Path(mgr.state_file).read_text())
     assert state["engine"] == "llama"
+
+
+# -- stop() process-group escalation for strata ---------------------------------
+
+def test_stop_strata_kills_child(tmp_path):
+    # A run-script stand-in whose CHILD lives in the same session. stop() must
+    # signal the whole group (killpg) or the sleep outlives the "server".
+    script = tmp_path / "s.sh"
+    child_pid_file = tmp_path / "child.pid"
+    script.write_text(f'#!/bin/sh\nsleep 30 & echo $! > "{child_pid_file}"\nwait\n')
+    proc = subprocess.Popen(["/bin/sh", str(script)], start_new_session=True)
+
+    # Let the script register its child before we stop it (avoids a race where
+    # TERM lands before echo writes the pid file).
+    deadline = time.time() + 5
+    while not child_pid_file.exists() and time.time() < deadline:
+        time.sleep(0.05)
+
+    mgr = mm.ModelManager(config_dir=tmp_path / "cfg")   # conftest isolates pid/state files
+    mgr._write_pid(proc.pid)
+    mgr._write_state({"pid": proc.pid, "engine": "strata"})
+
+    ok = mgr.stop()
+    assert ok is True
+    time.sleep(0.4)
+    child_pid = int(child_pid_file.read_text())
+    try:
+        os.kill(child_pid, 0); alive = True
+    except ProcessLookupError:
+        alive = False
+    assert not alive, "orphaned grandchild — stop() must signal the process group for strata"
+
+
+def test_stop_llama_state_unchanged(tmp_path):
+    proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    mgr = mm.ModelManager(config_dir=tmp_path / "cfg")
+    mgr._write_pid(proc.pid); mgr._write_state({"pid": proc.pid})   # no engine key == llama (old states)
+    assert mgr.stop() is True                                         # old path untouched
+
 
 
 

@@ -1663,11 +1663,29 @@ class ModelManager:
             self._clear_state()
             return False
 
+        # Read the engine BEFORE clearing state: strata launches a run script whose
+        # python-serve child only dies with us if we signal the whole process group
+        # (launch spawns with start_new_session=True → pid is the group leader).
+        engine = (self._read_state() or {}).get("engine") or "llama"
+
+        def _kill(sig, target_pid):
+            """Signal strata's process GROUP; fall back to a plain per-pid kill."""
+            if engine == "strata":
+                try:
+                    os.killpg(os.getpgid(target_pid), sig)
+                    return
+                except (ProcessLookupError, PermissionError):
+                    pass  # group gone / not ours — fall through to the direct kill
+            try:
+                os.kill(target_pid, sig)
+            except ProcessLookupError:
+                pass
+
         if force:
-            os.kill(pid, signal.SIGKILL)
+            _kill(signal.SIGKILL, pid)
             print(f"Sent SIGKILL to PID {pid}")
         else:
-            os.kill(pid, signal.SIGTERM)
+            _kill(signal.SIGTERM, pid)
             print(f"Sent SIGTERM to PID {pid}")
             # Wait a bit for graceful shutdown
             for _ in range(10):
@@ -1678,7 +1696,7 @@ class ModelManager:
                     break
             else:
                 # Still running — force kill
-                os.kill(pid, signal.SIGKILL)
+                _kill(signal.SIGKILL, pid)
                 print(f"Process {pid} did not exit, sent SIGKILL")
 
         self._clear_pid()
