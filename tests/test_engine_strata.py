@@ -118,3 +118,58 @@ def test_strata_ambiguous_scripts_raise(tmp_path):
         p.to_command("/usr/bin/llama", "127.0.0.1", 8080)
 
 
+# -- launch() strata branch ------------------------------------------------------
+
+def test_launch_strata_skips_gpu_kv_and_vram(tmp_path, monkeypatch):
+    import json
+    # profile on disk (conftest redirects pid/state/log files into tmp)
+    p = _strata_profile(tmp_path)
+    cfg = tmp_path / "cfg"
+    mgr = mm.ModelManager(config_dir=cfg)
+    mgr.save_profile(p)
+
+    captured = {}
+
+    class FakeProc:  # minimal Popen stand-in
+        pid = 4242
+
+    def fake_popen(cmd, **kw):
+        captured["cmd"] = cmd
+        captured["session"] = kw.get("start_new_session")
+        return FakeProc()
+
+    monkeypatch.setattr(mm.subprocess, "Popen", fake_popen)
+
+    def boom(*a, **k):
+        raise AssertionError("VRAM estimate must not run for strata")
+    monkeypatch.setattr(mm, "estimate_model_vram", boom)
+
+    proc = mgr.launch(profile_name="s", background=True)
+    assert proc is not None and proc.pid == 4242
+    # exactly the run script — no llama flags, no port juggling (:8080 shared by design)
+    assert captured["cmd"][0].endswith("run-iq2_xs.sh") and len(captured["cmd"]) == 1
+    assert captured["session"] is True                       # process-group kill contract (B5)
+
+    state = json.loads(mm.Path(mgr.state_file).read_text())
+    assert state["engine"] == "strata" and state["pid"] == 4242
+    assert mm.Path(mgr.pid_file).read_text().strip() == "4242"
+
+
+def test_launch_llama_state_gets_engine_key(tmp_path, monkeypatch):
+    # the shared _spawn stamps engine on llama states too; old behaviour (everything else) unchanged
+    cfg = tmp_path / "cfg"
+    mgr = mm.ModelManager(config_dir=cfg)
+    mgr.save_profile(mm.ModelProfile(name="l", model="org/repo"))
+
+    class FakeProc:
+        pid = 4343
+
+    monkeypatch.setattr(mm.subprocess, "Popen", lambda cmd, **kw: FakeProc())
+    monkeypatch.setattr(mm, "estimate_model_vram", lambda *a, **k: -1.0)
+    import json
+    mgr.launch(profile_name="l", background=True)
+    state = json.loads(mm.Path(mgr.state_file).read_text())
+    assert state["engine"] == "llama"
+
+
+

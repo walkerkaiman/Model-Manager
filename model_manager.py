@@ -1541,6 +1541,18 @@ class ModelManager:
         if dflash2:
             profile.dflash2 = True
 
+        # --- Strata engine branch -------------------------------------------------
+        # Everything below is llama.cpp launch strategy: VRAM estimation from HF GGUFs,
+        # CUDA device auto-assignment, KV-offload policy — none of it applies to Strata,
+        # which manages its own GPU/RAM layout (experts across cards) and serves the same
+        # OpenAI API. Hand off to setup's run script; reuse Popen/PID/state via _spawn.
+        if profile.engine == "strata":
+            cmd, env = profile.to_command(self.llama_bin, self.host, self.port, self.dflash2_bin)
+            if not background:
+                os.execvpe(cmd[0], cmd, env)
+                return None  # not reached
+            return self._spawn(profile, task, cmd, env)
+
         # Auto GPU assignment based on model VRAM estimate.
         # If the profile explicitly sets cuda_devices, respect it — the user
         # knows which card(s) they want.  Only auto-assign when unset.
@@ -1595,6 +1607,10 @@ class ModelManager:
             return None  # not reached
 
         # Background — spawn and write PID
+        return self._spawn(profile, task, cmd, env)
+
+    def _spawn(self, profile: "ModelProfile", task: Optional[str], cmd: list[str], env: dict[str, str]):
+        """Spawn the launch command in its own session (killpg-safe stop) and record PID + state snapshot."""
         log_f = open(self.log_file, "w", encoding="utf-8")
         proc = subprocess.Popen(
             cmd,
@@ -1611,11 +1627,12 @@ class ModelManager:
             "profile": profile.name,
             "task": task,
             "model": profile.model,
+            "engine": getattr(profile, "engine", "llama"),  # stop()/status() branch on this; absent in old states == llama
             "cuda_devices": profile.cuda_devices or [],
             "params": {str(k): v for k, v in profile.params.items()},
             "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         })
-        print(f"llama serve launched (PID: {proc.pid})")
+        print(f"{getattr(profile, 'engine', 'llama')} server launched (PID: {proc.pid})")
         print(f"  Model: {profile.model}")
         print(f"  Host:  {self.host}")
         print(f"  Port:  {self.port}")
