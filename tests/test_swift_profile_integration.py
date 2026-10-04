@@ -65,7 +65,11 @@ def test_task_lanes_match_flash_next_profile():
     swift = m.load_profile(PROFILE_NAME)
     fnext = m.load_profile("qwen3.8-flash-next")
 
-    BASE_LEVEL = {"-c", "-ngl", "-sm", "-ts", "--flash-attn", "-fa", "-ngld"}
+    # --reasoning-effort values are per-MODEL, not lane policy: each chat template
+    # supports a different level set (flash-next aliases high→xhigh; the 27B swift
+    # caps at medium). Every profile pins its own lanes in the effort tests below.
+    BASE_LEVEL = {"-c", "-ngl", "-sm", "-ts", "--flash-attn", "-fa", "-ngld",
+                  "--reasoning-effort"}
     assert set(swift.tasks) == {"coding", "philosophy", "toolcall"}
     for task in ("coding", "philosophy", "toolcall"):
         s, f = swift.task_params(task), fnext.task_params(task)
@@ -73,13 +77,27 @@ def test_task_lanes_match_flash_next_profile():
         assert not diff_keys, f"task '{task}' diverges from flash-next lane policy on: {diff_keys}"
 
 
-def test_coding_and_philosophy_reasoning_uncapped():
-    """Policy: never cap reasoning on Qwen 3.8 coding/philosophy lanes."""
+def test_coding_and_philosophy_reasoning_effort_lanes():
+    """Policy (user spec 2026-10): coding = low effort, philosophy = medium effort —
+    soft template instructions only. The HARD cap (--reasoning-budget) stays banned
+    on every lane; toolcall thinking is switched off via --reasoning off."""
     m = _manager()
     p = m.load_profile(PROFILE_NAME)
-    for task in ("coding", "philosophy"):
+    expect = {"coding": "low", "philosophy": "medium"}
+    for task, effort in expect.items():
         tp = p.task_params(task)
-        assert "--reasoning-effort" not in tp and "--reasoning-budget" not in tp, (task, tp)
+        assert str(tp.get("--reasoning-effort")) == effort, (task, tp)
+        assert "--reasoning-budget" not in tp, (task, tp)
+
+
+def test_no_lane_sets_reasoning_budget():
+    """--reasoning-budget is a hard token cap — never on any lane of this profile."""
+    m = _manager()
+    p = m.load_profile(PROFILE_NAME)
+    assert "--reasoning-budget" not in p.params
+    for task in p.tasks:
+        tp = p.task_params(task)
+        assert "--reasoning-budget" not in tp, (task, tp)
 
 
 def test_dual_gpu_without_pinned_tensor_split():
