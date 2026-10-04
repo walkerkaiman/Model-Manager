@@ -38,3 +38,38 @@ def test_strata_fields_round_trip(tmp_path):
     assert p.engine == "strata" and p.strata["dir"] == "/opt/Strata"
     out = p.to_dict()
     assert out["engine"] == "strata" and out["strata"]["dir"] == "/opt/Strata"
+
+
+# -- script resolver ----------------------------------------------------------
+
+def test_resolve_strata_script(tmp_path):
+    sdir = tmp_path / "Strata"
+    (sdir / ".venv").mkdir(parents=True)          # install marker — a bare dir is not an install
+    assert mm._resolve_strata_script(str(sdir)) is None   # installed but no run script yet → None
+    (sdir / "run-iq2_xs.sh").write_text("#!/bin/sh\n")
+    assert mm._resolve_strata_script(str(sdir)).name == "run-iq2_xs.sh"
+
+
+def test_resolve_strata_script_not_installed(tmp_path):
+    # dir exists but no .venv marker → never installed here, even with a stray script
+    sdir = tmp_path / "Strata"
+    sdir.mkdir()
+    (sdir / "run-x.sh").write_text("#!/bin/sh\n")
+    assert mm._resolve_strata_script(str(sdir)) is None
+
+
+def test_resolve_strata_script_explicit(tmp_path):
+    s = tmp_path / "custom-run.sh"; s.write_text("#!/bin/sh\n")
+    assert mm._resolve_strata_script(None, script=str(s)) == s.resolve()
+
+
+def test_resolve_strata_script_ambiguous(tmp_path):
+    # two run scripts and no explicit choice → the candidate list (caller raises; never silently pick)
+    sdir = tmp_path / "Strata"
+    (sdir / ".venv").mkdir(parents=True)
+    names = {"run-iq2_xs.sh", "run-iq3_xxs.sh"}
+    for n in names:
+        (sdir / n).write_text("#!/bin/sh\n")
+    got = mm._resolve_strata_script(str(sdir))
+    assert isinstance(got, list) and {c.name for c in got} == names
+

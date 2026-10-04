@@ -672,6 +672,30 @@ DEFAULT_GLOBAL_CONFIG: dict[str, Any] = {
 
 # -- Data classes -------------------------------------------------------------
 
+# -- Strata engine launch surface ---------------------------------------------
+
+def strata_dir(config: Optional[dict] = None) -> Optional[str]:
+    """Strata repo dir. Order: caller override (profile), STRATA_DIR env, model_manager.yaml `strata_dir`, ~/Documents/Software-Repos/Strata if it looks installed."""
+    for cand in ((config or {}).get("strata_dir"), os.environ.get("STRATA_DIR")):
+        if cand and Path(cand).is_dir():
+            return str(Path(cand))
+    guess = Path.home() / "Documents/Software-Repos/Strata"
+    return str(guess) if (guess / ".venv").is_dir() else None
+
+
+def _resolve_strata_script(base_dir: Optional[str], script: Optional[str] = None):
+    """The run-*.sh launcher Strata's setup wrote — that IS the engine command line. Glob picks it when exactly one exists; ambiguity returns the candidate list (the caller raises), never a silent guess."""
+    if script:
+        p = Path(script).expanduser()
+        return (p.resolve() if p.is_file() else None)
+    if not base_dir or not (Path(base_dir) / ".venv").is_dir():
+        return None  # .venv is setup's install marker; without it Strata was never installed here
+    cands = sorted(Path(base_dir).glob("run-*.sh"))
+    if len(cands) == 1:
+        return cands[0].resolve()
+    return cands or None
+
+
 @dataclass
 class ModelProfile:
     """A model launch profile — maps to a llama serve invocation."""
