@@ -73,3 +73,48 @@ def test_resolve_strata_script_ambiguous(tmp_path):
     got = mm._resolve_strata_script(str(sdir))
     assert isinstance(got, list) and {c.name for c in got} == names
 
+
+# -- to_command strata branch ---------------------------------------------------
+
+def _strata_profile(tmp_path, **kw):
+    sdir = tmp_path / "Strata"
+    (sdir / ".venv").mkdir(parents=True)
+    run = sdir / "run-iq2_xs.sh"; run.write_text("#!/bin/sh\n")
+    base = dict(name="s", model="m", engine="strata", strata={"dir": str(sdir)})
+    return mm.ModelProfile(**{**base, **kw})
+
+
+def test_strata_command_is_the_run_script(tmp_path):
+    p = _strata_profile(tmp_path)
+    cmd, env = p.to_command("/usr/bin/llama", "127.0.0.1", 8080)   # llama args must be IGNORED
+    assert cmd == [str((tmp_path / "Strata/run-iq2_xs.sh").resolve())]
+
+
+def test_strata_never_emits_llama_flags_but_passes_extra_args(tmp_path):
+    p = _strata_profile(tmp_path, params={"-c": "131072"},   # llama-style base params must NOT leak through the registry
+                        strata={"dir": str(tmp_path / "Strata"), "extra_args": ["--vram-reserve-mib", "2048"]})
+    cmd, env = p.to_command("/usr/bin/llama", "127.0.0.1", 8080)
+    assert "-hf" not in cmd and "--kv-offload" not in cmd and "serve" not in cmd and "-c" not in cmd
+    assert cmd[-2:] == ["--vram-reserve-mib", "2048"]        # verbatim passthrough only
+
+
+def test_strata_uninstalled_raises(tmp_path, monkeypatch):
+    monkeypatch.delenv("STRATA_DIR", raising=False)
+    p = mm.ModelProfile(name="s", model="m", engine="strata")  # no dir; resolver must find nothing (tmp HOME below keeps the real install out of it)
+    monkeypatch.setattr(mm.Path, "home", lambda: tmp_path)     # discovery guess is home-relative — sandbox it
+    import pytest
+    with pytest.raises(FileNotFoundError, match="[Ss]trata"):
+        p.to_command("/usr/bin/llama", "127.0.0.1", 8080)
+
+
+def test_strata_ambiguous_scripts_raise(tmp_path):
+    sdir = tmp_path / "Strata"
+    (sdir / ".venv").mkdir(parents=True)
+    for n in ("run-iq2_xs.sh", "run-iq3_xxs.sh"):
+        (sdir / n).write_text("#!/bin/sh\n")
+    p = mm.ModelProfile(name="s", model="m", engine="strata", strata={"dir": str(sdir)})
+    import pytest
+    with pytest.raises(ValueError, match="strata.script"):
+        p.to_command("/usr/bin/llama", "127.0.0.1", 8080)
+
+

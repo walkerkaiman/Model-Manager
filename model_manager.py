@@ -833,6 +833,8 @@ class ModelProfile:
 
         Returns: (cmd_list, env_dict)
         """
+        if self.engine == "strata":
+            return self._strata_command()
         # Choose binary + whether the 'serve' subcommand is required.
         use_dflash = self.dflash2 and bool(find_dflash_addon(self.model))
         if self.bin_override:  # explicit per-profile standalone llama-server
@@ -926,6 +928,21 @@ class ModelProfile:
             # DFlash2 launch env (flash-attention enablement etc.) — registry-driven.
             env.update(dflash_spec_env())
 
+        return cmd, env
+
+    def _strata_command(self) -> tuple[list[str], dict[str, str]]:
+        """Strata launch line. Strata serves its own OpenAI/Anthropic API on the same :8080 llama uses — the engines are mutually exclusive by design (MM's single PID slot enforces it), so no port juggling and Hermes' provider config survives an engine swap. setup's run-<size>.sh is the canonical command; model/GPU/KV layout lives in strata-<model>.json written by ./setup.sh."""
+        script = _resolve_strata_script(self.strata.get("dir") or strata_dir(), self.strata.get("script"))
+        if isinstance(script, list):  # ambiguous glob (resolver returns candidates — never silently pick)
+            raise ValueError(f"Several Strata run scripts — set strata.script: {', '.join(str(c.name) for c in script)}")
+        if not script:
+            raise FileNotFoundError(
+                "Strata is not installed. Clone https://github.com/Niko1221/Strata and run "
+                "./setup.sh --yes (see plan .hermes/plans/*strata*). Model Manager only starts an installed engine.")
+        cmd = [str(script)]
+        for a in (self.strata.get("extra_args") or []):
+            cmd.append(str(a))                       # verbatim passthrough; NO llama flag registry here
+        env = {k: v for k, v in os.environ.items() if not str(k).startswith("LD_LIBRARY")}  # same downgrade guard as the llama path
         return cmd, env
 
     def to_shell_script(
