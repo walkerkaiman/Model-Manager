@@ -1,0 +1,7 @@
+# Qwen3.8-Flash-Next via Strata — the engine built for this exact model (expert paging across both 3090s + MTP draft head). Weights live in /home/kaiman/Documents/Software-Repos/Strata-data, NOT the HF cache; installed by ./setup.sh --yes once. See .hermes/plans/2026-10-04_121132-strata-engine-for-flash-next.md
+# Engines are mutually exclusive (user rule): MM's single PID slot means starting this stops llama first, and vice versa. Strata serves on the SAME :8080 so Hermes' provider config survives engine swaps untouched.
+description: "Qwen3.8 Flash-Next (Strata engine, IQ3_XXS) — OpenAI+Anthropic API on shared :8080; setup owns model files & GPU layout"
+engine: strata
+model: Qwen/Qwen3.8-Flash-Next-GGUF (IQ3_XXS via Strata setup v0.1.39)   # informational — the llama -hf path is never built for engine:strata
+strata:
+  dir: /home/kaiman/Documents/Software-Repos/Strata
