@@ -1390,6 +1390,7 @@ class ModelManager:
             state = {"task": state.get("task"),
                      "profile": state.get("profile"),
                      "model": state.get("model"),
+                     "engine": str(state.get("engine") or "llama"),  # absent in pre-engine states == llama
                      "params": state.get("params") or {}}
 
         return {
@@ -1400,6 +1401,7 @@ class ModelManager:
             "model": (state or {}).get("model"),
             "task": (state or {}).get("task"),
             "profile": (state or {}).get("profile"),
+            "engine": str(state["engine"]) if state else None,
             "params": (state or {}).get("params") or {},
             "kv": self.running_kv_allocation() if running else None,
         }
@@ -1433,6 +1435,10 @@ class ModelManager:
             return None
         state = self._read_state()
         if not state:
+            return None
+        # Strata manages its own GPU/RAM layout — llama.cpp arch-table KV math
+        # would be a wrong number, so report nothing rather than nonsense.
+        if str(state.get("engine") or "llama") == "strata":
             return None
 
         params = state.get("params") or {}

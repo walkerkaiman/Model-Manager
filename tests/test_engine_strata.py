@@ -213,5 +213,57 @@ def test_stop_llama_state_unchanged(tmp_path):
     assert mgr.stop() is True                                         # old path untouched
 
 
+# -- graceful degradation: status / KV estimate ---------------------------------
+
+def _live_pid():
+    """A pid guaranteed alive right now (this pytest process)."""
+    return os.getpid()
+
+
+def test_status_reports_engine(tmp_path, monkeypatch):
+    mgr = mm.ModelManager(config_dir=tmp_path / "cfg")
+    live = _live_pid()
+    monkeypatch.setattr(mm.ModelManager, "_has_live_managed", lambda self: True)  # skip external-adoption probe
+    monkeypatch.setattr(mm.ModelManager, "_check_port_responds", lambda self: True)
+
+    mgr._write_pid(live)
+    mgr._write_state({"pid": live, "model": "m", "engine": "strata"})
+    st = mgr.status()
+    assert st["running"] and st["engine"] == "strata"
+    # llama.cpp KV arch estimation must not run for strata — None, never a wrong number
+    assert st["kv"] is None
+
+    old_state = {"pid": live, "model": "org/repo"}   # pre-engine state file → llama
+    mgr._write_state(old_state)
+    monkeypatch.setattr(mm.ModelManager, "running_kv_allocation", lambda self: None)
+    assert mgr.status()["engine"] == "llama"
+
+
+def test_running_kv_allocation_none_for_strata(tmp_path, monkeypatch):
+    mgr = mm.ModelManager(config_dir=tmp_path / "cfg")
+    live = _live_pid()
+    mgr._write_pid(live)
+    mgr._write_state({"pid": live, "model": "m", "engine": "strata"})
+    assert mgr.running_kv_allocation() is None
+
+
+def test_prefetch_skips_strata_profiles(tmp_path, monkeypatch):
+    import model_manager_server as srv
+    cfg = tmp_path / "cfg"
+    mgr = mm.ModelManager(config_dir=cfg)
+    mgr.save_profile(mm.ModelProfile(name="s", model="strata-owned-model", engine="strata"))
+    mgr.save_profile(mm.ModelProfile(name="l", model="org/repo"))
+
+    monkeypatch.setattr(srv, "mm", mgr)
+    pulled = []
+    monkeypatch.setattr(mgr, "is_model_cached", lambda m: pulled.append(m) or False)
+    started = []
+    monkeypatch.setattr(srv.download_mgr, "start_download", lambda model: started.append(model))
+
+    srv._prefetch_uncached_models()
+    assert started == ["org/repo"], "strata models are setup.sh's job — MM must never HF-pull them"
+
+
+
 
 

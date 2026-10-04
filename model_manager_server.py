@@ -63,6 +63,8 @@ def _prefetch_uncached_models() -> None:
         for name in mm.list_profiles():
             try:
                 p = mm.load_profile(name)
+                if getattr(p, "engine", "llama") == "strata":
+                    continue  # Strata models are installed by ./setup.sh into Strata-data, not the HF cache; MM must never pull them with huggingface_hub.
                 model = p.model
                 if model and not mm.is_model_cached(model):
                     download_mgr.start_download(model)
@@ -269,12 +271,13 @@ async def get_profiles():
     for name in profiles:
         try:
             p = mm.load_profile(name)
-            est_vram = vram_estimate(p.model, dict(p.params or {}), p.cuda_devices)
+            est_vram = None if getattr(p, "engine", "llama") == "strata" else vram_estimate(p.model, dict(p.params or {}), p.cuda_devices)
             dl = dl_states.get(p.model) or {}
             cached = mm.is_model_cached(p.model) or dl.get("status") == "cached"
             result.append({
                 "name": name,
                 "model": p.model,
+                "engine": getattr(p, "engine", "llama"),
                 "cuda_devices": p.cuda_devices,
                 "description": p.description,
                 "params": p.params,
@@ -295,13 +298,14 @@ async def get_profiles():
 async def get_profile(name: str):
     try:
         p = mm.load_profile(name)
-        est_vram = vram_estimate(p.model, dict(p.params or {}), p.cuda_devices)
+        est_vram = None if getattr(p, "engine", "llama") == "strata" else vram_estimate(p.model, dict(p.params or {}), p.cuda_devices)
         dl_states = download_mgr.get_all_states()
         dl = dl_states.get(p.model) or {}
         cached = mm.is_model_cached(p.model) or dl.get("status") == "cached"
         return {
             "name": p.name,
             "model": p.model,
+            "engine": getattr(p, "engine", "llama"),
             "cuda_devices": p.cuda_devices,
             "description": p.description,
             "params": p.params,
@@ -325,6 +329,8 @@ def profile_kv_cache_gb(p: "ModelProfile") -> Optional[float]:
     figure only drops to 0 when --no-kv-offload pins it to GPU). Returns None
     when the KV cache can't be estimated (unknown model name).
     """
+    if getattr(p, "engine", "llama") == "strata":
+        return None  # llama.cpp arch-table math doesn't describe Strata's layout
     params = dict(p.params or {})
     raw_ctx = str(params.get("--ctx-size") or params.get("-c") or "").strip()
     ctx_size = int(raw_ctx) if raw_ctx.isdigit() else 8192
