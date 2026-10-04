@@ -221,3 +221,44 @@ def test_profile_endpoints_carry_kv_cache_gb(client, tmp_path, monkeypatch):
         assert kvprof["kv_cache_gb"] == 0
     finally:
         (profile_dir / "kvprof.yaml").unlink(missing_ok=True)
+
+
+# -- strata engine API surfaces --------------------------------------------------
+
+def test_launch_strata_uninstalled_returns_503(tmp_path, monkeypatch):
+    import model_manager as mm
+    """A strata profile whose repo isn't installed → 503 naming setup (not a 500 crash)."""
+    import model_manager_server as srv
+    from fastapi.testclient import TestClient
+
+    cfg = tmp_path / "cfg"
+    mgr = mm.ModelManager(config_dir=cfg)
+    mgr.save_profile(mm.ModelProfile(
+        name="strata-x", model="some/model", engine="strata",
+        strata={"dir": str(tmp_path / "not-installed")},
+    ))
+    monkeypatch.setattr(srv, "mm", mgr)
+
+    with TestClient(srv.app) as c:
+        r = c.post("/api/launch", json={"profile": "strata-x"})
+        assert r.status_code == 503, r.text
+        assert "setup.sh" in r.json()["detail"]
+
+
+def test_profiles_rows_carry_engine_and_null_estimates(tmp_path, monkeypatch):
+    import model_manager as mm
+    import model_manager_server as srv
+    from fastapi.testclient import TestClient
+
+    cfg = tmp_path / "cfg"
+    mgr = mm.ModelManager(config_dir=cfg)
+    mgr.save_profile(mm.ModelProfile(
+        name="strata-x", model="some/model", engine="strata", strata={"dir": "/opt/Strata"}))
+    monkeypatch.setattr(srv, "mm", mgr)
+
+    with TestClient(srv.app) as c:
+        rows = c.get("/api/profiles").json()["profiles"]
+        row = next(r for r in rows if r["name"] == "strata-x")
+        assert row["engine"] == "strata"
+        assert row["vram_est_gb_per_gpu"] is None
+        assert row["kv_cache_gb"] is None

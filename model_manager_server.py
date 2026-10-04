@@ -474,6 +474,8 @@ async def launch(req: LaunchRequest):
         # Task resolution errors (unknown task, task on a no-tasks profile,
         # missing task on a tasks profile) — client error, not a crash.
         raise HTTPException(400, str(e))
+    except FileNotFoundError as e:  # engine not installed yet — actionable, client-side fixable
+        raise HTTPException(503, str(e))
     except Exception as e:
         raise HTTPException(500, str(e))
 
