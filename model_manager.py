@@ -685,6 +685,8 @@ class ModelProfile:
     dflash2: bool = False  # enable DFlash2 spec-draft addon if one exists for this model
     bin_override: Optional[str] = None  # per-profile launch binary (absolute path), standalone llama-server form
     kv_offload: Optional[bool] = None  # None = auto (single→spill, dual→pin)
+    engine: str = "llama"  # launch backend: "llama" | "strata". Everything below is llama-only unless engine=="strata".
+    strata: dict[str, Any] = field(default_factory=dict)  # Strata knobs: dir (repo), script (explicit run-*.sh), extra_args (verbatim CLI args). Never fed to the llama flag registry.
     # Task modes: {task_name: {flag: value}}. Each task maps raw llama.cpp
     # flags that merge on top of the base params at launch time. The profile
     # stays reasoning-agnostic — reasoning flags live only in task maps.
@@ -710,6 +712,9 @@ class ModelProfile:
         bin_override_raw = raw.pop("bin", None) or ""
         kv_offload_raw = raw.pop("kv_offload", None)
         kv_offload = None if kv_offload_raw is None else bool(kv_offload_raw)
+        engine = str(raw.pop("engine", "llama") or "llama").lower()
+        raw_strata = raw.pop("strata", None) or {}
+        strata_cfg = {str(k): v for k, v in raw_strata.items()} if isinstance(raw_strata, dict) else {}
         # Task modes — {name: {raw_flag: value}}. Keys keep their raw form
         # (e.g. '--temp', '--reasoning-effort'); no whitelist.
         raw_tasks = raw.pop("tasks", None) or {}
@@ -737,6 +742,8 @@ class ModelProfile:
             dflash2=dflash2,
             bin_override=(bin_override_raw or None),
             kv_offload=kv_offload,
+            engine=engine,
+            strata=strata_cfg,
             tasks=tasks,
         )
 
@@ -771,6 +778,10 @@ class ModelProfile:
             data["bin"] = self.bin_override
         if self.kv_offload is not None:
             data["kv_offload"] = self.kv_offload
+        if self.engine != "llama":
+            data["engine"] = self.engine
+        if self.strata:
+            data["strata"] = self.strata
         if self.cuda_devices:
             data["cuda_devices"] = self.cuda_devices
         if self.host:
