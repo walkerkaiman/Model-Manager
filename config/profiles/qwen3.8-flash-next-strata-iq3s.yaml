@@ -1,0 +1,15 @@
+# Qwen3.8-Flash-Next IQ3_S via Strata — the GSQ-RCO 3.5-bit quant (ISTA-DASLab), the quality pick beside the
+# IQ3_XXS row. Installed 2026-10-04 by ./setup.sh --setup --family qwen --model IQ3_S --no-start --yes; shard 2
+# (the shared residual-stream file, identical to IQ3_XXS's) was hardlinked from models/IQ3_XXS so only 54.8 GB
+# downloads. On this 60 GB PC setup picked the low-RAM mode: the GPUs' expert caches hold ~35% of the 50 GB of
+# experts, the rest is copied into RAM once (resident variant, single-GPU — the engine has no layer split for it).
+# Engines are mutually exclusive (user rule): MM's single PID slot means starting this stops the other Strata row.
+# Strata serves on the SAME :8080 so Hermes' provider config survives engine swaps untouched.
+description: "Qwen3.8 Flash-Next (Strata engine, IQ3_S GSQ-RCO) — quality pick; low-RAM resident mode on this 60 GB PC; OpenAI+Anthropic API on shared :8080"
+engine: strata
+model: ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF (IQ3_S via Strata setup v0.1.39)   # informational — the llama -hf path is never built for engine:strata
+strata:
+  dir: /home/kaiman/Documents/Software-Repos/Strata
+  # Explicit script REQUIRED: the repo holds several run-*.sh and the resolver raises on ambiguity
+  # instead of guessing (test_resolve_strata_script_ambiguous).
+  script: /home/kaiman/Documents/Software-Repos/Strata/run-iq3_s.sh

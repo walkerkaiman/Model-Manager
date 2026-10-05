@@ -110,6 +110,22 @@ def test_strata_uninstalled_raises(tmp_path, monkeypatch):
         p.to_command("/usr/bin/llama", "127.0.0.1", 8080)
 
 
+def test_shipped_iq3s_profile_pins_its_script():
+    """The IQ3_S Strata row (added 2026-10-04) must pin strata.script: the repo holds
+    several run-*.sh and the resolver raises on ambiguity. Read the REAL shipped YAML.
+    The pinned script may not exist yet while setup's download is still running —
+    then only the pin itself is checked; once installed the resolver must land on it."""
+    mgr = mm.ModelManager(config_dir=Path(__file__).resolve().parents[1] / "config")
+    p = mgr.load_profile("qwen3.8-flash-next-strata-iq3s")
+    assert p.engine == "strata"
+    script = p.strata.get("script")
+    assert script and Path(script).name == "run-iq3_s.sh"
+    assert Path(script).is_absolute()
+    if Path(script).is_file():  # installed: the resolver must land on exactly the pinned script
+        resolved = mm._resolve_strata_script(p.strata.get("dir"), script)
+        assert resolved == Path(script).resolve()
+
+
 def test_strata_ambiguous_scripts_raise(tmp_path):
     sdir = tmp_path / "Strata"
     (sdir / ".venv").mkdir(parents=True)
