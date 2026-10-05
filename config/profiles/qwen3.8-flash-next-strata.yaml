@@ -5,3 +5,6 @@ engine: strata
 model: Qwen/Qwen3.8-Flash-Next-GGUF (IQ3_XXS via Strata setup v0.1.39)   # informational — the llama -hf path is never built for engine:strata
 strata:
   dir: /home/kaiman/Documents/Software-Repos/Strata
+  # Explicit script REQUIRED once the Q4 row landed: the repo now holds two run-*.sh and the resolver
+  # raises on ambiguity instead of guessing (test_resolve_strata_script_ambiguous).
+  script: /home/kaiman/Documents/Software-Repos/Strata/run-iq3_xxs.sh
