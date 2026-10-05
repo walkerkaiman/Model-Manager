@@ -319,24 +319,24 @@ def test_api_profiles_expose_tasks():
 
 def test_retired_profiles_are_gone_from_disk():
     """dflash2 and turbo profiles were retired 2026-09; the llama.cpp flash-next rows
-    (IQ4_XS + Q4_K_XL) were retired 2026-10-04 in favour of the Strata engine rows —
-    none must resurface."""
+    (IQ4_XS + Q4_K_XL) were retired 2026-10-04 in favour of the Strata engine rows,
+    and the two Strata Q4 rows (strata-q4 / strata-q4kxl) were retired the same day
+    with their weights deleted — none must resurface."""
     profile_dir = Path(__file__).resolve().parents[1] / "config" / "profiles"
     for name in ("qwen3.8-27b-dflash2", "qwen3.8-27b-turbo",
-                 "qwen3.8-flash-next", "qwen3.8-flash-next-q4kxl"):
+                 "qwen3.8-flash-next", "qwen3.8-flash-next-q4kxl",
+                 "qwen3.8-flash-next-strata-q4", "qwen3.8-flash-next-strata-q4kxl"):
         assert not (profile_dir / f"{name}.yaml").exists(), \
             f"retired profile {name} exists on disk"
 
 def test_retirement_kipped_no_survivor():
-    """swift must survive the flash-next llama retirement intact, and the three
-    Strata flash-next rows must all still load."""
+    """swift must survive the flash-next llama retirement intact, and the IQ3_XXS
+    Strata row must still load (the Q4 Strata rows were retired 2026-10-04)."""
     m = mm.ModelManager(config_dir=Path(__file__).resolve().parents[1] / "config")
     p = m.load_profile("qwen3.8-27b-swift")  # raises if the file is gone
     assert set(p.tasks.keys()) == {"coding", "philosophy", "toolcall"}
-    for name in ("qwen3.8-flash-next-strata", "qwen3.8-flash-next-strata-q4",
-                 "qwen3.8-flash-next-strata-q4kxl"):
-        sp = m.load_profile(name)
-        assert sp.engine == "strata"
+    sp = m.load_profile("qwen3.8-flash-next-strata")
+    assert sp.engine == "strata"
 
 
 # -- CLI serve: must accept a --task (or default to the first) ----------------
