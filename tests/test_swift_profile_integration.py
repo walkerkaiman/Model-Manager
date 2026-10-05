@@ -1,7 +1,8 @@
 """Integration for qwen3.8-27b-swift: shipped YAML -> real loader -> real command.
 
 Swift-Qwen3.8-27B (ukisai) is a reasoning-efficient Qwen3.8-27B tune; the profile
-must carry the SAME task lanes/values as qwen3.8-flash-next, with two deliberate
+must carry the standard task lanes/values (pinned inline below since the llama.cpp
+qwen3.8-flash-next reference profile was retired 2026-10-04), with two deliberate
 differences pinned here:
   - standard quant-tag ref `repo:Q8_0` (single file at repo root) → single `-hf` arg,
     NO -hff split (that form is only for exact-filename/subfolder refs);
@@ -56,25 +57,31 @@ def test_ngl_auto_not_pinned():
     assert i is not None and cmd[i + 1] == "auto", f"-ngl must be auto, got {cmd}"
 
 
-def test_task_lanes_match_flash_next_profile():
-    """Same task-lane sampling values as qwen3.8-flash-next (the retired dflash2 profile was the old reference).
+def test_task_lanes_match_lane_policy():
+    """Lane-policy pin (was: cross-check against the qwen3.8-flash-next llama profile,
+    retired 2026-10-04 in favour of the Strata rows — the values are pinned inline now).
 
     Base-param differences are excluded — they're per-model-size, not lane
-    policy: -c/-ngl/ctx, attention flags, GPU split (-sm/-ts), KV depth. The one deliberate LANE delta is pinned separately below."""
+    policy: -c/-ngl/ctx, attention flags, GPU split (-sm/-ts), KV depth."""
     m = _manager()
     swift = m.load_profile(PROFILE_NAME)
-    fnext = m.load_profile("qwen3.8-flash-next")
 
     # --reasoning-effort values are per-MODEL, not lane policy: each chat template
-    # supports a different level set (flash-next aliases high→xhigh; the 27B swift
-    # caps at medium). Every profile pins its own lanes in the effort tests below.
-    BASE_LEVEL = {"-c", "-ngl", "-sm", "-ts", "--flash-attn", "-fa", "-ngld",
-                  "--reasoning-effort"}
+    # supports a different level set. Every profile pins its own lanes in the effort tests below.
+    LANE_POLICY = {
+        "coding": {"--temp": "0.7", "--top-p": "0.8", "--top-k": "20",
+                   "--min-p": "0.0", "--presence-penalty": "1.5", "--repeat-penalty": "1.1"},
+        "philosophy": {"--temp": "1.0", "--top-p": ".95", "--top-k": "20",
+                       "--min-p": "0.0", "--presence-penalty": "0.0", "--repeat-penalty": "1.1"},
+        "toolcall": {"-np": "8", "--temp": "0", "--top-p": "0.8", "--top-k": "20",
+                     "--min-p": "0.0", "--presence-penalty": "0.0", "--repeat-penalty": "1.0",
+                     "--reasoning": "off"},
+    }
     assert set(swift.tasks) == {"coding", "philosophy", "toolcall"}
-    for task in ("coding", "philosophy", "toolcall"):
-        s, f = swift.task_params(task), fnext.task_params(task)
-        diff_keys = {k for k in (set(s) | set(f)) - BASE_LEVEL if str(s.get(k)) != str(f.get(k))}
-        assert not diff_keys, f"task '{task}' diverges from flash-next lane policy on: {diff_keys}"
+    for task, policy in LANE_POLICY.items():
+        s = swift.task_params(task)   # merged base+task params — base-only keys are not lane policy
+        diff_keys = {k for k in policy if str(s.get(k)) != str(policy[k])}
+        assert not diff_keys, f"task '{task}' diverges from lane policy on: {diff_keys}"
 
 
 def test_coding_and_philosophy_reasoning_effort_lanes():

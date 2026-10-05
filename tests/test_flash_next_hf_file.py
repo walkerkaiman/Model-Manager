@@ -22,7 +22,7 @@ def _profile(model):
     return mm.ModelProfile(name="t", model=model, cuda_devices=["0", "1"], params={})
 
 
-# Same subfolder ref that ships in config/profiles/qwen3.8-flash-next.yaml — the unit test must exercise exactly what the integration sends: real repo, real quant folder, real shard-01 filename (shards 2–3 auto-follow).
+# Subfolder ref verified against the HF tree API (real repo, real quant folder, real shard-01 filename; shards 2–3 auto-follow). The llama.cpp flash-next profile that used this exact ref was retired 2026-10-04 (Strata rows own Flash-Next now) — the -hf/-hff split stays a live capability for any subfolder-quant llama profile.
 FLASH_NEXT_REF = "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf"
 
 

@@ -318,18 +318,25 @@ def test_api_profiles_expose_tasks():
 # -- retired profile removal (qwen3.8-27b-dflash2 + qwen3.8-27b-turbo) ---------
 
 def test_retired_profiles_are_gone_from_disk():
-    """dflash2 and turbo profiles were retired 2026-09 — must not resurface."""
+    """dflash2 and turbo profiles were retired 2026-09; the llama.cpp flash-next rows
+    (IQ4_XS + Q4_K_XL) were retired 2026-10-04 in favour of the Strata engine rows —
+    none must resurface."""
     profile_dir = Path(__file__).resolve().parents[1] / "config" / "profiles"
-    for name in ("qwen3.8-27b-dflash2", "qwen3.8-27b-turbo"):
+    for name in ("qwen3.8-27b-dflash2", "qwen3.8-27b-turbo",
+                 "qwen3.8-flash-next", "qwen3.8-flash-next-q4kxl"):
         assert not (profile_dir / f"{name}.yaml").exists(), \
             f"retired profile {name} exists on disk"
 
 def test_retirement_kipped_no_survivor():
-    """swift and flash-next must survive the dflash2/turbo retirement intact."""
+    """swift must survive the flash-next llama retirement intact, and the three
+    Strata flash-next rows must all still load."""
     m = mm.ModelManager(config_dir=Path(__file__).resolve().parents[1] / "config")
-    for name in ("qwen3.8-27b-swift", "qwen3.8-flash-next"):
-        p = m.load_profile(name)  # raises if the file is gone
-        assert set(p.tasks.keys()) == {"coding", "philosophy", "toolcall"}
+    p = m.load_profile("qwen3.8-27b-swift")  # raises if the file is gone
+    assert set(p.tasks.keys()) == {"coding", "philosophy", "toolcall"}
+    for name in ("qwen3.8-flash-next-strata", "qwen3.8-flash-next-strata-q4",
+                 "qwen3.8-flash-next-strata-q4kxl"):
+        sp = m.load_profile(name)
+        assert sp.engine == "strata"
 
 
 # -- CLI serve: must accept a --task (or default to the first) ----------------
@@ -364,14 +371,14 @@ def _stub_launch(monkeypatch):
 def test_cli_serve_defaults_to_first_task(monkeypatch):
     captured = _stub_launch(monkeypatch)
     # Load a real shipped profile so the default-task resolution has a source
-    # (qwen3.8-flash-next declares tasks: coding + philosophy).
-    result = _runner.invoke(cli.app, ["serve", "qwen3.8-flash-next"])
+    # (qwen3.8-27b-swift declares tasks: coding + philosophy + toolcall).
+    result = _runner.invoke(cli.app, ["serve", "qwen3.8-27b-swift"])
     assert result.exit_code == 0, result.output
     assert captured["task"] == "coding"  # first declared task
 
 
 def test_cli_serve_explicit_task(monkeypatch):
     captured = _stub_launch(monkeypatch)
-    result = _runner.invoke(cli.app, ["serve", "qwen3.8-flash-next", "--task", "philosophy"])
+    result = _runner.invoke(cli.app, ["serve", "qwen3.8-27b-swift", "--task", "philosophy"])
     assert result.exit_code == 0, result.output
     assert captured["task"] == "philosophy"
