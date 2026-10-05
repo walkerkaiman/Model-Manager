@@ -68,7 +68,10 @@ function stubFetch(routes) {
     return {
       ok: true,
       status: 200,
-      json: async () => (typeof hit === "function" ? await hit() : hit),
+      json: async () => {
+        const body = typeof hit === "function" ? await hit() : hit;
+        return body && typeof body === "object" ? structuredClone(body) : body;
+      },
       text: async () => JSON.stringify(hit),
     };
   });
@@ -216,7 +219,7 @@ describe("Hugging Face button", () => {
 // -- profile selection --------------------------------------------------------
 
 describe("profile selection", () => {
-  async function boot() {
+  async function boot(routes) {
     return bootWith({
       "/api/config": FIXTURE_CONFIG,
       "/api/status": FIXTURE_STATUS,
@@ -224,6 +227,7 @@ describe("profile selection", () => {
       "/api/profiles": FIXTURE_PROFILES,
       "/api/profiles/qwen3.8-flash-next": FIXTURE_PROFILES.profiles[0],
       "/api/categories": FIXTURE_CATEGORIES,
+      ...routes,
     });
   }
 
@@ -239,6 +243,84 @@ describe("profile selection", () => {
     const a = await boot();
     a.selectProfile("qwen3.8-flash-next");
     expect(document.querySelector("#profile-summary").textContent).toContain("2"); // 2 params
+  });
+
+  it("shows and populates the base launch-settings editor for a selected profile", async () => {
+    const a = await boot();
+    a.selectProfile("qwen3.8-flash-next");
+    await settle();
+    expect(document.querySelector("#settings-editor-wrap").hidden).toBe(false);
+    expect(document.querySelector("#editor-base").value).toBe("--n-gpu-layers 99\n-c 16384");
+    expect(document.querySelector("#task-override-wrap").hidden).toBe(true);
+  });
+
+  it("updates the command preview from launch-settings edits without saving on input", async () => {
+    const a = await boot();
+    a.selectProfile("qwen3.8-flash-next");
+    await settle();
+    const editor = document.querySelector("#editor-base");
+    editor.value = "--n-gpu-layers 99\n-c 32768";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(document.querySelector("#cmd-preview").textContent).toContain("-c 32768");
+    expect(window.fetch.mock.calls.find(([, opts]) => opts && opts.method === "POST")).toBeUndefined();
+  });
+
+  it("persists only changed base flags after focus leaves the editor", async () => {
+    const a = await boot({
+      "POST /api/profiles/qwen3.8-flash-next/params": {
+        status: "updated", name: "qwen3.8-flash-next", params: { "-c": "32768", "--n-gpu-layers": "99" },
+      },
+    });
+    a.selectProfile("qwen3.8-flash-next");
+    await settle();
+    const editor = document.querySelector("#editor-base");
+    editor.focus();
+    editor.value = "--n-gpu-layers 99\n-c 32768";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(a.getState().settingsDirtyBoxes.base).toBe(true);
+    expect(FIXTURE_PROFILES.profiles[0].params["-c"]).toBe("16384");
+    expect(window.fetch.mock.calls.find(([, opts]) => opts && opts.method === "POST")).toBeUndefined();
+    editor.dispatchEvent(new Event("focusout", { bubbles: true }));
+    document.querySelector("#launch-model").focus();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const call = window.fetch.mock.calls.find(([, opts]) => opts && opts.method === "POST");
+    expect(call).toBeTruthy();
+    expect(JSON.parse(call[1].body)).toEqual({ updated: { "-c": "32768" }, removed: [] });
+  });
+});
+
+describe("launch-settings boolean flags", () => {
+  it("previews a YAML boolean flag without an extra value token", async () => {
+    const profiles = structuredClone(FIXTURE_PROFILES);
+    const profile = profiles.profiles[0];
+    profile.params["--no-reasoning-preserve"] = true;
+    const a = await bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": FIXTURE_STATUS,
+      "/api/gpus": FIXTURE_GUSPS,
+      "/api/profiles": profiles,
+      "/api/profiles/qwen3.8-flash-next": profile,
+      "/api/categories": FIXTURE_CATEGORIES,
+    });
+    a.selectProfile("qwen3.8-flash-next");
+    await settle();
+    expect(document.querySelector("#editor-base").value).toContain("--no-reasoning-preserve true");
+    expect(document.querySelector("#cmd-preview").textContent).toContain("--no-reasoning-preserve");
+    expect(document.querySelector("#cmd-preview").textContent).not.toContain("--no-reasoning-preserve true");
+  });
+});
+
+describe("settings editor styles", () => {
+  it("uses the dashboard's inset, bordered, monospace textarea treatment", () => {
+    const css = readFileSync(`${ROOT}/static/styles.css`, "utf8").split("@media")[0];
+    const rule = css.match(/\.settings-editor textarea\s*\{([^}]*)\}/);
+    expect(rule).toBeTruthy();
+    expect(rule[1]).toContain("background: var(--bg-inset)");
+    expect(rule[1]).toContain("border: 1px solid var(--border-soft)");
+    expect(rule[1]).toContain("font-family: var(--mono)");
+    const hiddenRule = css.match(/\.settings-editor\[hidden\]\s*\{([^}]*)\}/);
+    expect(hiddenRule).toBeTruthy();
+    expect(hiddenRule[1]).toContain("display: none");
   });
 });
 
@@ -357,6 +439,40 @@ describe("task modes", () => {
     expect(labels).toContain("Philosophy");
     // mandatory: launch blocked until a task is picked
     expect(document.querySelector("#launch-btn").disabled).toBe(true);
+  });
+
+  it("shows the selected task's launch-settings editor", async () => {
+    const a = await boot({});
+    a.selectProfile("qwen3.8-27b-swift");
+    await settle();
+    expect(document.querySelector("#task-override-wrap").hidden).toBe(true);
+    pickTask("coding");
+    expect(document.querySelector("#task-override-wrap").hidden).toBe(false);
+    expect(document.querySelector("#task-override-label").textContent).toContain("coding");
+    expect(document.querySelector("#editor-task").value).toBe("--reasoning-effort low\n--temp 1.0");
+  });
+
+  it("persists task flag changes to that task lane only", async () => {
+    const a = await boot({
+      "POST /api/profiles/qwen3.8-27b-swift/params": {
+        status: "updated", name: "qwen3.8-27b-swift", task: "coding",
+        params: { "--temp": "0.8", "--reasoning-effort": "low" },
+      },
+    });
+    a.selectProfile("qwen3.8-27b-swift");
+    await settle();
+    pickTask("coding");
+    const editor = document.querySelector("#editor-task");
+    editor.focus();
+    editor.value = "--reasoning-effort low\n--temp 0.8";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(document.querySelector("#cmd-preview").textContent).toContain("--temp 0.8");
+    editor.dispatchEvent(new Event("focusout", { bubbles: true }));
+    document.querySelector("#launch-model").focus();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const call = window.fetch.mock.calls.find(([, opts]) => opts && opts.method === "POST");
+    expect(call).toBeTruthy();
+    expect(JSON.parse(call[1].body)).toEqual({ updated: { "--temp": "0.8" }, removed: [], task: "coding" });
   });
 
   it("launch without a picked task is blocked (dropdown + guard)", async () => {
@@ -782,5 +898,141 @@ describe("download column", () => {
     expect(call).toBeTruthy();
     const body = JSON.parse(call[1].body);
     expect(body.model).toBe("ukisai/Swift-Qwen3.8-27B-GGUF:Q8_0");
+  });
+
+  it("strata row ignores the HF download registry entirely (no Retry on stale error)", async () => {
+    // engine:strata owns its files via setup.sh — a bogus repo-id ERROR from the
+    // downloads map must not render Error/Retry nor poison p.cached.
+    const STRATA_PROFILES = { profiles: [
+      { name: "strata-x", model: "Qwen/Qwen (IQ3_XXS via Strata setup)", engine: "strata",
+        cuda_devices: null, params: {}, dflash2: false, tasks: {}, cached: true },
+    ]};
+    await bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": FIXTURE_STATUS,
+      "/api/gpus": FIXTURE_GUSPS,
+      "/api/profiles": STRATA_PROFILES,
+      "/api/categories": FIXTURE_CATEGORIES,
+      "/api/downloads": { "Qwen/Qwen (IQ3_XXS via Strata setup)": { status: "error", error: "Repo id must use alphanumeric chars" } },
+    });
+    const cell = document.querySelector("#profile-rows tr .col-dl");
+    // Strata rows badge "Cached" in the Download column (same green badge as
+    // llama cached rows) — engine ownership is shown by the VRAM-cell badge.
+    expect(cell.textContent).toContain("Cached");
+    expect(cell.querySelector(".dl-badge").classList.contains("dl-cached")).toBe(true);
+    expect(cell.querySelector(".btn-retry")).toBe(null);
+    expect(cell.querySelector(".dl-error")).toBe(null);
+  });
+});
+
+// -- strata launch gate --------------------------------------------------------
+
+describe("strata profile launch (no tasks)", () => {
+  // Regression: an empty tasks:{} map is truthy — gating on object presence left
+  // Launch permanently disabled with a hidden dropdown that could never satisfy it.
+  async function bootStrata(routes = {}) {
+    const profiles = { profiles: [
+      { name: "strata-x", model: "Qwen/Qwen3.8 (IQ3_XXS via Strata)", engine: "strata",
+        cuda_devices: null, params: {}, dflash2: false, tasks: {}, cached: true },
+    ]};
+    return bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": FIXTURE_STATUS,
+      "/api/gpus": FIXTURE_GUSPS,
+      "/api/profiles": profiles,
+      "/api/categories": FIXTURE_CATEGORIES,
+      "GET /api/profiles/strata-x": profiles.profiles[0],
+      ...routes,
+    });
+  }
+
+  it("Launch stays enabled for a task-less (engine:strata) profile", async () => {
+    const a = await bootStrata();
+    a.selectProfile("strata-x");
+    await settle();
+    expect(document.querySelector("#launch-task").hidden).toBe(true); // no dropdown either way
+    expect(document.querySelector("#launch-btn").disabled).toBe(false);
+  });
+
+  it("Launch posts the strata profile without a task", async () => {
+    const a = await bootStrata({ "POST /api/launch": async () => ({ status: "launched", pid: 99 }) });
+    a.selectProfile("strata-x");
+    await settle();
+    await a.launch(); // must NOT toast 'Pick a task mode first'
+    const call = window.fetch.mock.calls.find(([u]) => String(u).includes("/api/launch"));
+    expect(call).toBeTruthy();
+    const body = JSON.parse(call[1].body);
+    expect(body.profile).toBe("strata-x");
+    expect(body.task ?? null).toBe(null);
+  });
+
+  // (Non-empty task maps stay mandatory — asserted in the 'hides the task dropdown…' test.)
+});
+
+// -- strata settings editor ----------------------------------------------------
+
+describe("strata launch-settings editor", () => {
+  const STRATA_PROFILE = {
+    name: "qwen-strata",
+    model: "info (strata-owned)",
+    engine: "strata",
+    cuda_devices: [],
+    description: "strata row",
+    params: { "--pack": "/p", "--max-context": "131072", "--kv": "int8", "--mmap-experts": true, "--gpu": "0,1", "--layer-split": "auto" },
+    strata_script: "/opt/Strata/run-x.sh",
+    dflash2: false,
+    tasks: {},
+  };
+
+  async function boot() {
+    const profiles = structuredClone(FIXTURE_PROFILES);
+    profiles.profiles.push(structuredClone(STRATA_PROFILE));
+    return bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": FIXTURE_STATUS,
+      "/api/gpus": FIXTURE_GUSPS,
+      "/api/profiles": profiles,
+      "/api/profiles/qwen-strata": STRATA_PROFILE,
+      "/api/categories": FIXTURE_CATEGORIES,
+    });
+  }
+
+  it("fills the base editor with the strata engine args", async () => {
+    const a = await boot();
+    a.selectProfile("qwen-strata");
+    await settle();
+    expect(document.querySelector("#settings-editor-wrap").hidden).toBe(false);
+    const value = document.querySelector("#editor-base").value;
+    expect(value).toContain("--max-context 131072");
+    expect(value).toContain("--mmap-experts true");   // bool round-trips as `flag true`
+    expect(value).toContain("--gpu 0,1");
+    expect(document.querySelector("#editor-note").textContent).toContain("strata-<model>.json");
+  });
+
+  it("previews the run script (not a llama serve line) for a strata profile", async () => {
+    const a = await boot();
+    a.selectProfile("qwen-strata");
+    await settle();
+    const cmd = document.querySelector("#cmd-preview").textContent;
+    expect(cmd).toContain("/opt/Strata/run-x.sh");
+    expect(cmd).not.toContain("llama");
+    expect(cmd).toContain("--max-context 131072");
+  });
+
+  it("persists strata edits through the same /params endpoint", async () => {
+    const a = await boot();
+    a.selectProfile("qwen-strata");
+    await settle();
+    const editor = document.querySelector("#editor-base");
+    editor.focus();
+    editor.value = document.querySelector("#editor-base").value.replace("--gpu 0,1", "--gpu 0");
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    editor.dispatchEvent(new Event("focusout", { bubbles: true }));
+    document.querySelector("#launch-model").focus();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const call = window.fetch.mock.calls.find(([, opts]) => opts && opts.method === "POST");
+    expect(call).toBeTruthy();
+    expect(call[0]).toBe("/api/profiles/qwen-strata/params");
+    expect(JSON.parse(call[1].body)).toEqual({ updated: { "--gpu": "0" }, removed: [] });
   });
 });

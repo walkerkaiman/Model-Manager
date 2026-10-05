@@ -1,4 +1,4 @@
-"""Hosted tools: Sculpt Studio discovery + mounting under /sculpt/."""
+"""Hosted tools: Mesh Studio discovery + mounting under /sculpt/."""
 from pathlib import Path
 
 import pytest
@@ -48,7 +48,7 @@ def test_server_mounts_sculpt_and_links_it():
         assert 'id="tool-sculpt"' not in page      # dead link stripped
         pytest.skip("blender-image-sculpt not present: " + sculpt.get("reason", ""))
     assert 'id="tool-sculpt"' in page and 'href="/sculpt/"' in page
-    assert "Sculpt Studio" in c.get("/sculpt/").text
+    assert "Mesh Studio" in c.get("/sculpt/").text
     info = c.get("/sculpt/api/info").json()
     assert "stroke" in info["vocab"]["ops"] and "llm" in info
     assert srv._llm_url().startswith("http://127.0.0.1:")

@@ -17,7 +17,11 @@ bin: /home/kaiman/Documents/Llama.cpp/llama-server
 # Single-file quant-tag ref -> -hf bartowski/Ornith-1.5-35B-A3B-GGUF:IQ4_XS
 model: bartowski/Ornith-1.5-35B-A3B-GGUF:IQ4_XS
 tasks:
+  # NOTE (2026-10): Ornith's chat template has no reasoning_effort handling, so the
+  # effort flags below are inert with this GGUF — they cost nothing and take effect
+  # if a re-template adds support. coding/philosophy mirror the Qwen lanes.
   coding:
+    --reasoning-effort: 'low'
     --temp: '0.6'
     --top-p: '0.95'
     --top-k: '20'
@@ -25,6 +29,7 @@ tasks:
     --presence-penalty: '1.5'
     --repeat-penalty: '1.0'
   philosophy:
+    --reasoning-effort: 'medium'
     --temp: '1.0'
     --top-p: '0.95'
     --top-k: '20'

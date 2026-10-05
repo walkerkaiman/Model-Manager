@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import threading
@@ -696,6 +697,79 @@ def _resolve_strata_script(base_dir: Optional[str], script: Optional[str] = None
     return cands or None
 
 
+def _strata_config_path(profile: "ModelProfile"):
+    """The strata-<model>.json that the profile's run script passes as --config.
+    That JSON IS the launch-parameter surface for a Strata row (setup owns it;
+    the engine reads it at every start). None when the install isn't there yet."""
+    script = _resolve_strata_script(
+        profile.strata.get("dir") or strata_dir(), profile.strata.get("script")
+    )
+    if isinstance(script, list) or not script:
+        return None
+    try:
+        toks = shlex.split(script.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if "--config" in toks:
+        i = toks.index("--config")
+        if i + 1 < len(toks):
+            p = Path(toks[i + 1])
+            if p.is_file():
+                return p
+    return None
+
+
+def strata_config_params(profile: "ModelProfile") -> dict:
+    """The Strata engine's launch args as a flag→value map — the `args` array of
+    strata-<model>.json, plus the config's gpu/layer_split keys surfaced as
+    --gpu / --layer-split lines so the dashboard's settings editor can reach the
+    GPU layout too (that is what decides one card vs both). Valueless engine
+    flags (--mmap-experts) map to True so the editor round-trips them as
+    `--flag true` instead of the llama DELETE convention. {} when the config
+    does not exist yet (setup not run) — the row still lists, Launch stays gated."""
+    path = _strata_config_path(profile)
+    if path is None:
+        return {}
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    out: dict = {}
+    args = cfg.get("args") or []
+    i = 0
+    while i < len(args):
+        tok = str(args[i])
+        if tok.startswith("--"):
+            if i + 1 < len(args) and not str(args[i + 1]).startswith("--"):
+                out[tok] = str(args[i + 1])
+                i += 2
+            else:
+                out[tok] = True
+                i += 1
+        else:
+            i += 1  # stray positional — keep it in the file, out of the editor
+    if cfg.get("gpu") is not None:
+        g = cfg["gpu"]
+        out["--gpu"] = ",".join(str(x) for x in g) if isinstance(g, list) else str(g)
+    if cfg.get("layer_split") is not None:
+        ls = cfg["layer_split"]
+        out["--layer-split"] = (
+            "auto" if ls == "auto"
+            else ",".join(str(x) for x in ls) if isinstance(ls, list)
+            else str(ls)
+        )
+    return out
+
+
+def _parse_gpu_value(value):
+    """'0,1' / '0' / 'auto' → the config's gpu shape (list of ints, or the raw string)."""
+    s = str(value).strip()
+    parts = [p.strip() for p in s.split(",") if p.strip()]
+    if parts and all(p.isdigit() for p in parts):
+        return [int(p) for p in parts]
+    return s
+
+
 @dataclass
 class ModelProfile:
     """A model launch profile — maps to a llama serve invocation."""
@@ -1064,6 +1138,246 @@ class ModelManager:
         with open(path, "w", encoding="utf-8") as f:
             yaml.dump(profile.to_dict(), f, default_flow_style=False, sort_keys=True)
 
+    def update_profile_params_lines(
+        self, name: str, updated: dict[str, Any], removed=None, task: Optional[str] = None
+    ) -> tuple[bool, ModelProfile]:
+        """Apply launch-flag deltas while preserving every untouched YAML line."""
+        path = self._profile_path(name)
+        if not path.exists():
+            raise FileNotFoundError(f"Profile not found: {name}")
+        source = path.read_text(encoding="utf-8")
+        data = yaml.safe_load(source) or {}
+        if not isinstance(data, dict):
+            raise ValueError(f"Profile {name!r} must contain a YAML mapping")
+        profile = ModelProfile.from_dict(name, data)
+        if task is not None and task not in profile.tasks:
+            raise KeyError(task)
+        target = profile.params if task is None else profile.tasks[task]
+
+        changes: dict[str, Any] = {}
+        for raw_key, value in (updated or {}).items():
+            key = str(raw_key).strip()
+            if not key.startswith("-") or len(key) < 2:
+                continue
+            if value is None:
+                changes[key] = None
+            elif isinstance(value, bool):
+                changes[key] = value
+            else:
+                normalized = str(value).strip()
+                changes[key] = normalized if normalized else None
+        for raw_key in (removed or []):
+            key = str(raw_key).strip()
+            if key.startswith("-") and len(key) >= 2:
+                changes[key] = None
+
+        effective: dict[str, Any] = {}
+        for key, value in changes.items():
+            if value is None:
+                if key in target:
+                    effective[key] = None
+            elif key not in target or not (
+                isinstance(value, str) and str(target[key]).strip() == value
+            ) and target.get(key) != value:
+                effective[key] = value
+        if not effective:
+            return False, profile
+
+        def mapping_pair(node, key):
+            if not isinstance(node, yaml.MappingNode):
+                return None
+            for key_node, value_node in node.value:
+                if isinstance(key_node, yaml.ScalarNode) and key_node.value == key:
+                    return key_node, value_node
+            return None
+
+        def target_node_for(text):
+            root = yaml.compose(text)
+            if not isinstance(root, yaml.MappingNode):
+                raise ValueError(f"Profile {name!r} must contain a YAML mapping")
+            if task is None:
+                return root, None
+            tasks_pair = mapping_pair(root, "tasks")
+            if not tasks_pair:
+                raise KeyError(task)
+            task_pair = mapping_pair(tasks_pair[1], task)
+            if not task_pair:
+                raise KeyError(task)
+            return task_pair[1], task_pair[0]
+
+        root_node = yaml.compose(source)
+        target_node, task_key_node = target_node_for(source)
+        pairs = {
+            key_node.value: (key_node, value_node)
+            for key_node, value_node in target_node.value
+            if isinstance(key_node, yaml.ScalarNode)
+        }
+        removals = {key for key, value in effective.items() if value is None}
+        edits = []
+        additions = {}
+        newline = "\r\n" if "\r\n" in source else "\n"
+        for key, value in effective.items():
+            if value is None:
+                pair = pairs.get(key)
+                if pair:
+                    key_node, value_node = pair
+                    start = source.rfind("\n", 0, key_node.start_mark.index) + 1
+                    end = source.find("\n", value_node.end_mark.index)
+                    edits.append((start, len(source) if end < 0 else end + 1, ""))
+                continue
+            pair = pairs.get(key)
+            if not pair:
+                additions[key] = value
+                continue
+            value_node = pair[1]
+            if not isinstance(value_node, yaml.ScalarNode):
+                raise ValueError(f"Profile flag {key!r} must have a scalar value")
+            encoded = json.dumps(value, ensure_ascii=False) if isinstance(value, str) else ("true" if value else "false")
+            edits.append((value_node.start_mark.index, value_node.end_mark.index, encoded))
+
+        text = source
+        for start, end, replacement in sorted(edits, key=lambda item: item[0], reverse=True):
+            text = text[:start] + replacement + text[end:]
+
+        if additions:
+            new_target, new_task_key = target_node_for(text)
+            new_pairs = [
+                (key_node, value_node)
+                for key_node, value_node in new_target.value
+                if isinstance(key_node, yaml.ScalarNode)
+            ]
+            flag_pairs = [pair for pair in new_pairs if pair[0].value.startswith("-")]
+            if flag_pairs:
+                anchor_node = flag_pairs[-1][1]
+                end = text.find("\n", anchor_node.end_mark.index)
+                insert_at = len(text) if end < 0 else end + 1
+                indent = flag_pairs[-1][0].start_mark.column
+            elif task is not None and new_task_key is not None:
+                end = text.find("\n", new_task_key.end_mark.index)
+                insert_at = len(text) if end < 0 else end + 1
+                sibling_indents = []
+                tasks_pair = mapping_pair(yaml.compose(text), "tasks")
+                if tasks_pair:
+                    for sibling_key, sibling_value in tasks_pair[1].value:
+                        if isinstance(sibling_value, yaml.MappingNode) and sibling_value.value:
+                            sibling_indents.append(sibling_value.value[0][0].start_mark.column)
+                indent = sibling_indents[0] if sibling_indents else new_task_key.start_mark.column + 2
+            elif new_pairs:
+                first_key = new_pairs[0][0]
+                insert_at = text.rfind("\n", 0, first_key.start_mark.index) + 1
+                indent = first_key.start_mark.column
+            else:
+                insert_at = len(text)
+                indent = 0
+
+            prefix = "" if insert_at == 0 or text[:insert_at].endswith("\n") else newline
+            rows = "".join(
+                " " * indent + key + ": " + (json.dumps(value, ensure_ascii=False) if isinstance(value, str) else ("true" if value else "false")) + newline
+                for key, value in sorted(additions.items())
+            )
+            text = text[:insert_at] + prefix + rows + text[insert_at:]
+
+        updated_data = yaml.safe_load(text) or {}
+        saved_profile = ModelProfile.from_dict(name, updated_data)
+        saved_target = saved_profile.params if task is None else saved_profile.tasks[task]
+        for key, value in effective.items():
+            if value is None:
+                if key in saved_target:
+                    raise ValueError(f"Failed to remove profile flag {key!r}")
+            elif saved_target.get(key) != value:
+                raise ValueError(f"Failed to persist profile flag {key!r}")
+        path.write_text(text, encoding="utf-8")
+        return True, saved_profile
+
+    def update_strata_config_params(self, name: str, updated: dict, removed=None) -> tuple[bool, dict]:
+        """Apply flag deltas to the Strata engine config (strata-<model>.json) that the
+        profile's run script passes as --config — the Strata counterpart of
+        update_profile_params_lines. `--gpu`/`--layer-split` edit the config's gpu /
+        layer_split keys; every other flag edits the engine `args` array in place
+        (empty-string value removes the flag; a bool value adds it valueless). Returns
+        (changed, params_after). setup's own re-runs carry unknown keys over (#629),
+        so hand edits survive a re-install."""
+        profile = self.load_profile(name)
+        if profile.engine != "strata":
+            raise ValueError(f"Profile {name!r} is not a Strata profile")
+        path = _strata_config_path(profile)
+        if path is None:
+            raise FileNotFoundError(
+                f"Strata config for profile {name!r} not found — run ./setup.sh first")
+        cfg = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(cfg, dict):
+            raise ValueError(f"Strata config {path} must be a JSON object")
+
+        # args array → ordered (flag, value|None) pairs
+        args = cfg.get("args") or []
+        pairs: list[list] = []
+        i = 0
+        while i < len(args):
+            tok = str(args[i])
+            if tok.startswith("--") and i + 1 < len(args) and not str(args[i + 1]).startswith("--"):
+                pairs.append([tok, str(args[i + 1])])
+                i += 2
+            else:
+                pairs.append([tok, None])
+                i += 1
+
+        changes: dict[str, object] = {}
+        for raw_key, value in (updated or {}).items():
+            key = str(raw_key).strip()
+            if not key.startswith("-") or len(key) < 2:
+                continue
+            if isinstance(value, bool):
+                changes[key] = None if value is False else True   # False = remove
+            else:
+                s = str(value).strip() if value is not None else ""
+                changes[key] = s or None                          # empty = remove
+        for raw_key in (removed or []):
+            key = str(raw_key).strip()
+            if key.startswith("-") and len(key) >= 2:
+                changes[key] = None
+
+        changed = False
+        for key, value in changes.items():
+            if key == "--gpu":
+                new = _parse_gpu_value(value) if value not in (None, True) else None
+                if cfg.get("gpu") != new:
+                    cfg["gpu"] = new
+                    changed = True
+                continue
+            if key == "--layer-split":
+                new = str(value).strip() if value not in (None, True) else None
+                if new is not None and new != "auto":
+                    parts = [p.strip() for p in new.split(",") if p.strip()]
+                    new = [int(p) for p in parts] if parts and all(p.isdigit() for p in parts) else new
+                if cfg.get("layer_split") != new:
+                    cfg["layer_split"] = new
+                    changed = True
+                continue
+            existing = next((p for p in pairs if p[0] == key), None)
+            if value is None:
+                if existing is not None:
+                    pairs.remove(existing)
+                    changed = True
+            elif isinstance(value, bool):
+                if existing is None:
+                    pairs.append([key, None])
+                    changed = True
+                elif existing[1] is not None:
+                    existing[1] = None
+                    changed = True
+            else:
+                if existing is None:
+                    pairs.append([key, str(value)])
+                    changed = True
+                elif existing[1] != str(value):
+                    existing[1] = str(value)
+                    changed = True
+
+        if changed:
+            cfg["args"] = [tok for pair in pairs for tok in (pair[0], pair[1]) if tok is not None]
+            path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        return changed, strata_config_params(profile)
+
     def delete_profile(self, name: str) -> None:
         """Delete a profile by name."""
         path = self._profile_path(name)
@@ -1158,8 +1472,27 @@ class ModelManager:
         """
         return bool(args) and "llama-server" in os.path.basename(args[0])
 
+    @staticmethod
+    def _cmdline_is_strata_server(args: list[str]) -> bool:
+        """Heuristic: does this /proc cmdline belong to a Strata serve process?
+
+        Shapes we care about (run-<size>.sh execs .venv/bin/python):
+          python .../serve/server.py --engine strata --config strata-*.json [--port N]
+          strata <pack args>            — the native engine exe, if ever run bare
+        Narrow on purpose: a path ending in serve/server.py (or argv[0]==strata)
+        is what holds our HTTP port; unrelated python processes never match.
+        """
+        if not args:
+            return False
+        return any(a.endswith("serve/server.py") for a in args) or os.path.basename(args[0]) == "strata"
+
     def _find_external_llama_server(self) -> Optional[int]:
-        """Return the PID of a llama-server serving OUR port, or None.
+        """Return the PID of an out-of-band engine server serving OUR port, or None.
+
+        Matches llama-server AND Strata's serve process — both are engines MM
+        can manage on this single :8080 slot (mutually exclusive by design), and
+        adoption must see either one so a manual launch is neither double-
+        launched over nor left invisible to status()/stop().
 
         A server on any other port (e.g. one launched before we knew about it,
         or a different tool's instance) is deliberately NOT adopted — adopting
@@ -1180,7 +1513,7 @@ class ModelManager:
                     args = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
             except (OSError, IOError):
                 continue  # process vanished — /proc entry is gone
-            if not self._cmdline_is_llama_server(args):
+            if not (self._cmdline_is_llama_server(args) or self._cmdline_is_strata_server(args)):
                 continue
             # Find "--port" anywhere AFTER the binary token: argv may carry an
             # incidental positional (a script path in some launch shapes) before
@@ -1231,6 +1564,8 @@ class ModelManager:
                 args = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
         except (OSError, IOError):
             return False
+
+        strata_serve = self._cmdline_is_strata_server(args)  # engine stamped into state below
 
         # Identify the server's flag region in its cmdline:
         #   bash -c '... llama-server ...'  → flags begin after "bash","-c"
@@ -1292,7 +1627,19 @@ class ModelManager:
         if model_id is None:
             # No -hf/--model on cmdline (manual launch): ask the live server what it's running — /v1/models knows regardless of how we started. Best-effort; a probe failure just means "not adopted".
             model_id = self._live_model_id()
-        if model_id is None:
+        if model_id is None and strata_serve:
+            # Strata serve carries no llama-style ref on its cmdline; the per-model
+            # config JSON (run script's --config) names it. If even that misses,
+            # adopt anyway — KV math reports N/A for strata states regardless, so a
+            # missing name is cosmetic here but blocking adoption would not be.
+            cfg_arg = next((args[i + 1] for i, a in enumerate(args) if a == "--config" and i + 1 < len(args)), None)
+            if cfg_arg:
+                try:
+                    with open(cfg_arg, "r", encoding="utf-8") as f:
+                        model_id = (json.load(f) or {}).get("model_name") or None
+                except Exception:
+                    pass
+        if model_id is None and not strata_serve:
             return False  # can't estimate KV without a model — don't adopt blindly
 
         # Reconstruct cuda_devices. Ground truth is the adopted process's own
@@ -1317,6 +1664,10 @@ class ModelManager:
             "profile": "external",
             "task": None,
             "model": model_id,
+            # Which engine this is: stop()/KV math branch on it. Absent in old
+            # states == llama; a strata serve adopted without the key would get
+            # llama SIGTERM semantics and bogus KV estimates.
+            "engine": "strata" if strata_serve else "llama",
             "cuda_devices": [str(d) for d in cuda_devices],
             # Persist flags AS TYPED (short or long) — dropping every '--' key
             # lost long-form launches (--ctx-size 262144 read back as 8192).

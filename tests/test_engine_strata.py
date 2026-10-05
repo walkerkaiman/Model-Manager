@@ -283,3 +283,91 @@ def test_prefetch_skips_strata_profiles(tmp_path, monkeypatch):
 
 
 
+
+
+# -- strata config params editor (strata-<model>.json as the launch surface) --
+
+def _strata_install(tmp_path):
+    """Fake installed Strata: .venv marker, run script with --config, and a config."""
+    sdir = tmp_path / "Strata"
+    (sdir / ".venv").mkdir(parents=True)
+    cfg = {
+        "exe": "/x/strata",
+        "args": ["--pack", "/p", "--max-context", "131072", "--kv", "int8",
+                 "--mmap-experts", "--remote-expert-opt"],
+        "cwd": str(sdir),
+        "port": 8080,
+        "gpu": [0],
+        "layer_split": "auto",
+    }
+    cfg_path = sdir / "strata-test.json"
+    cfg_path.write_text(__import__("json").dumps(cfg, indent=2))
+    script = sdir / "run-test.sh"
+    script.write_text('#!/bin/sh\nexec python serve/server.py --engine strata --config "%s" --port 8080\n' % cfg_path)
+    script.chmod(0o755)
+    mgr = mm.ModelManager(config_dir=tmp_path / "cfg")
+    mgr.save_profile(mm.ModelProfile(
+        name="s", model="info", engine="strata",
+        strata={"dir": str(sdir), "script": str(script)}))
+    return mgr, cfg_path
+
+
+def test_strata_config_params_maps_args_and_gpu(tmp_path):
+    mgr, _ = _strata_install(tmp_path)
+    p = mgr.load_profile("s")
+    params = mm.strata_config_params(p)
+    assert params["--max-context"] == "131072"
+    assert params["--kv"] == "int8"
+    assert params["--mmap-experts"] is True          # valueless → bool, not DELETE sentinel
+    assert params["--gpu"] == "0"
+    assert params["--layer-split"] == "auto"
+
+
+def test_strata_config_params_empty_when_not_installed(tmp_path):
+    mgr = mm.ModelManager(config_dir=tmp_path / "cfg")
+    mgr.save_profile(mm.ModelProfile(name="s", engine="strata",
+                                     strata={"dir": str(tmp_path / "nope")}))
+    assert mm.strata_config_params(mgr.load_profile("s")) == {}
+
+
+def test_update_strata_config_params_edits_json_not_yaml(tmp_path):
+    mgr, cfg_path = _strata_install(tmp_path)
+    yaml_path = mgr._profile_path("s")
+    before_yaml = yaml_path.read_text()
+
+    changed, after = mgr.update_strata_config_params("s", {"--max-context": "65536", "--gpu": "0,1"})
+    assert changed
+    cfg = __import__("json").loads(cfg_path.read_text())
+    assert "--max-context" in cfg["args"] and cfg["args"][cfg["args"].index("--max-context") + 1] == "65536"
+    assert cfg["gpu"] == [0, 1]
+    assert after["--max-context"] == "65536" and after["--gpu"] == "0,1"
+    assert yaml_path.read_text() == before_yaml, "strata edits must not touch the profile YAML"
+
+
+def test_update_strata_config_params_add_remove_bool_flags(tmp_path):
+    mgr, cfg_path = _strata_install(tmp_path)
+    changed, after = mgr.update_strata_config_params(
+        "s", {"--spec": "4", "--remote-expert-opt": ""}, removed=["--kv"])
+    assert changed
+    cfg = __import__("json").loads(cfg_path.read_text())
+    assert cfg["args"] == ["--pack", "/p", "--max-context", "131072", "--mmap-experts",
+                           "--spec", "4"]
+    assert "--kv" not in after and "--spec" in after
+
+
+def test_update_strata_config_params_noop_does_not_rewrite(tmp_path):
+    mgr, cfg_path = _strata_install(tmp_path)
+    before = cfg_path.read_text()
+    changed, _ = mgr.update_strata_config_params("s", {"--max-context": "131072"})
+    assert changed is False
+    assert cfg_path.read_text() == before
+
+
+def test_update_strata_config_params_rejects_llama_profile(tmp_path):
+    mgr = mm.ModelManager(config_dir=tmp_path / "cfg")
+    mgr.save_profile(mm.ModelProfile(name="l", model="org/repo"))
+    try:
+        mgr.update_strata_config_params("l", {"-c": "1"})
+        assert False, "expected ValueError"
+    except ValueError as e:
+        assert "not a Strata" in str(e)

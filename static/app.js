@@ -41,7 +41,9 @@ function fmtGb(n, digits) {
 
 // Effective params for the selected profile = base params with the selected
 // task's raw flags merged on top (mirrors the backend merge). Returns null
-// when no profile is selected.
+// when no profile is selected. state.selectedProfileObj.params/tasks are KEPT
+// LIVE: keystrokes in the launch-settings editors write parsed maps back here,
+// so cmd preview + launch payload always reflect what sits in the boxes.
 function effectiveParams() {
   var p = state.selectedProfileObj;
   if (!p) return null;
@@ -51,6 +53,209 @@ function effectiveParams() {
     Object.assign(merged, p.tasks[task]);
   }
   return merged;
+}
+
+// ── launch settings — editable default flags (click in → edit a line → click away to save).
+// One textarea holds either the profile's BASE params or one task map. Lines are `flag value`
+// pairs; blanking the value removes that flag on blur-persist. Comments (#) and empty lines
+// pass through unparsed — only recognized `-x`/`--long` flags round-trip to disk, so junk
+// can't be saved (the backend applies this same rule as a second gate).
+
+var SETTINGS_BOXES = { base: "#editor-base", task: "#editor-task" };   // scope → selector
+state.settingsSnapshotText = {};  // per box id, raw text when populated — diff base for blur-save
+state.settingsSnapshotMaps = {};
+state.settingsBoxContexts = {};
+state.settingsDirtyBoxes = {};    // box ids where the user typed since populate (re-fill guard)
+
+function settingsLineRe() { return /^(-{1,2}[\w.+-]+)(\s*(?:=|\s+)?(.*))?$/; }
+
+// One line → out[flag] = stringValue. A flag with NO value after it becomes "" —
+// that is the DELETE signal (the backend's updated:{k:""} contract). Blank / # lines: ignored.
+function parseSettingsLine(line, out, junkSink) {
+  var t = String(line == null ? "" : line).trim();
+  if (!t || /^#/.test(t)) return;   // comments live in the YAML file on disk only — not re-emitted from boxes
+  var m = t.match(settingsLineRe());
+  if (!m) { junkSink.push((t.split(/\s+/)[0] || "(unparsable line)").slice(0, 48)); return; }
+  out[m[1]] = (m[3] != null ? String(m[3]).trim() : "");   // valueless flag → "" (= remove on save)
+}
+
+function settingsToMap(text, onJunk /* optional fn(joinedBadTokens) */) {
+  var out = {}, junkSink = [];
+  String(text == null ? "" : text).split("\n").forEach(function (rawLine) { parseSettingsLine(rawLine, out, junkSink); });
+  if (junkSink.length && typeof onJunk === "function") onJunk(junkSink.join(", "));
+  return out;
+}
+
+// Map → box lines. Valueless can't come from a disk-loaded map (YAML nulls are dropped at load),
+// so bare booleans render as the flag alone — typing them that way means DELETE, which is documented in the hint.
+function settingsFromMap(map) {
+  var keys = Object.keys(Object.assign({}, map || {})).filter(function (k) {   // flag-shape only; mirrors backend rule
+    return String(k).indexOf("-") === 0 && String(k).length >= 2;
+  }).sort();
+  return keys.map(function (k) {
+    var v = map[k];
+    return (v == null || String(v).trim() === "") ? k : k + " " + String(v);   // boolean true → "--flag true" via String(true)
+  }).join("\n");
+}
+
+function settingsContext(boxId) {
+  return { profile: state.selectedProfile, task: boxId === "task" ? state.selectedTask : null };
+}
+
+function sameSettingsContext(a, b) {
+  return !!a && !!b && a.profile === b.profile && a.task === b.task;
+}
+
+function typedSettingsMap(text, original) {
+  var raw = settingsToMap(text);
+  var typed = {};
+  Object.keys(raw).forEach(function (key) {
+    var value = raw[key];
+    if (value === "") return;
+    var previous = original && original[key];
+    if (typeof previous === "boolean" && /^(true|false)$/i.test(value)) {
+      typed[key] = value.toLowerCase() === "true";
+    } else if (previous !== undefined && String(previous) === value) {
+      typed[key] = previous;
+    } else {
+      typed[key] = value;
+    }
+  });
+  return { raw: raw, typed: typed };
+}
+
+function populateSettingsBox(boxId, map) {
+  var el = $(SETTINGS_BOXES[boxId]);
+  if (!el) return;
+  var source = map || {};
+  var text = settingsFromMap(source);
+  el.value = text;
+  state.settingsSnapshotText[boxId] = text;
+  state.settingsSnapshotMaps[boxId] = Object.assign({}, source);
+  state.settingsBoxContexts[boxId] = settingsContext(boxId);
+  state.settingsDirtyBoxes[boxId] = false;
+}
+
+function updateProfileSummary() {
+  var p = state.selectedProfileObj;
+  var summary = $("#profile-summary");
+  if (!p || !summary) return;
+  var count = Object.keys(p.params || {}).length;
+  summary.textContent = "Profile: " + p.name + " · " + count + " param" + (count === 1 ? "" : "s") + (p.dflash2 ? " · DFlash2" : "");
+}
+
+function refreshSettingsEditors() {
+  var p = state.selectedProfileObj;
+  var baseWrap = $("#settings-editor-wrap");
+  var taskWrap = $("#task-override-wrap");
+  if (!p || !state.selectedProfile) {
+    if (baseWrap) baseWrap.hidden = true;
+    if (taskWrap) taskWrap.hidden = true;
+    return;
+  }
+  if (baseWrap) baseWrap.hidden = false;
+  var note = $("#editor-note");
+  if (note) {
+    note.textContent = (p.engine === "strata")
+      ? "Strata engine args (strata-<model>.json) — edit, then click away to save. --gpu 0,1 sets both cards."
+      : "One flag per line — edit, then click away to save.";
+  }
+  if (!state.settingsDirtyBoxes.base) populateSettingsBox("base", p.params || {});
+
+  var hasTasks = !!(p.tasks && Object.keys(p.tasks).length);
+  var hasTask = hasTasks && !!state.selectedTask && !!p.tasks[state.selectedTask];
+  if (taskWrap) taskWrap.hidden = !hasTask;
+  if (hasTask) {
+    var label = $("#task-override-label");
+    if (label) label.textContent = "Task overrides · " + state.selectedTask;
+    if (!state.settingsDirtyBoxes.task) populateSettingsBox("task", p.tasks[state.selectedTask] || {});
+  }
+}
+
+function syncLiveMapFromBox(boxId, mapText) {
+  var p = state.selectedProfileObj;
+  var context = state.settingsBoxContexts[boxId];
+  if (!p || !sameSettingsContext(context, settingsContext(boxId))) return;
+  var snapshot = state.settingsSnapshotMaps[boxId] || {};
+  var parsed = typedSettingsMap(mapText, snapshot).typed;
+  if (context.task) p.tasks[context.task] = parsed;
+  else p.params = parsed;
+  state.settingsDirtyBoxes[boxId] = mapText !== state.settingsSnapshotText[boxId];
+  updateProfileSummary();
+}
+
+async function persistSettingsBox(boxId) {
+  var el = $(SETTINGS_BOXES[boxId]);
+  var context = state.settingsBoxContexts[boxId];
+  if (!el || !context || !state.settingsDirtyBoxes[boxId]) return;
+  var text = el.value;
+  var original = state.settingsSnapshotMaps[boxId] || {};
+  var parsed = typedSettingsMap(text, original);
+  var updated = {};
+  var removed = [];
+
+  Object.keys(original).forEach(function (key) {
+    if (!Object.prototype.hasOwnProperty.call(parsed.raw, key) || parsed.raw[key] === "") removed.push(key);
+  });
+  Object.keys(parsed.raw).forEach(function (key) {
+    if (parsed.raw[key] === "") return;
+    var value = parsed.typed[key];
+    if (!Object.prototype.hasOwnProperty.call(original, key) || JSON.stringify(original[key]) !== JSON.stringify(value)) {
+      updated[key] = value;
+    }
+  });
+
+  if (!Object.keys(updated).length && !removed.length) {
+    state.settingsSnapshotText[boxId] = text;
+    state.settingsSnapshotMaps[boxId] = parsed.typed;
+    state.settingsDirtyBoxes[boxId] = false;
+    return;
+  }
+
+  var body = { updated: updated, removed: removed };
+  if (context.task) body.task = context.task;
+  var path = "/api/profiles/" + encodeURIComponent(context.profile) + "/params";
+  try {
+    var result = await apiPost(path, body);
+    var saved = result.params || parsed.typed;
+    if (state.selectedProfile === context.profile && state.selectedProfileObj) {
+      if (context.task) state.selectedProfileObj.tasks[context.task] = saved;
+      else state.selectedProfileObj.params = saved;
+      updateProfileSummary();
+      updateCmdPreview();
+    }
+    if (sameSettingsContext(state.settingsBoxContexts[boxId], context) && el.value === text) {
+      state.settingsSnapshotText[boxId] = text;
+      state.settingsSnapshotMaps[boxId] = Object.assign({}, saved);
+      state.settingsDirtyBoxes[boxId] = false;
+    }
+  } catch (e) {
+    showToast("Could not save launch settings: " + e.message, "error");
+  }
+}
+
+function persistDirtySettings() {
+  ["base", "task"].forEach(function (boxId) {
+    if (state.settingsDirtyBoxes[boxId]) persistSettingsBox(boxId);
+  });
+}
+
+function wireSettingsEditors() {
+  Object.keys(SETTINGS_BOXES).forEach(function (boxId) {
+    var el = $(SETTINGS_BOXES[boxId]);
+    if (!el) return;
+    el.addEventListener("input", function () {
+      syncLiveMapFromBox(boxId, el.value);
+      updateCmdPreview();
+    });
+    el.addEventListener("focusout", function () {
+      window.setTimeout(function () {
+        var active = document.activeElement;
+        if (active === $(SETTINGS_BOXES.base) || active === $(SETTINGS_BOXES.task)) return;
+        persistDirtySettings();
+      }, 0);
+    });
+  });
 }
 
 // ── fetch helpers ────────────────────────────────────────────────────────────
@@ -154,6 +359,10 @@ function fmtBytes(n) {
 function syncDownloadsToProfiles() {
   if (!state.profiles || !state.downloads) return;
   state.profiles.forEach(function (p) {
+    // Strata owns its model files (Strata-data via setup.sh) — the HF download
+    // registry never applies; a stale error entry for an informational ref must
+    // not show Retry or poison p.cached. Readiness comes from engine install.
+    if (p.engine === "strata") { p.download = null; return; }
     var ref = p.model || "";
     var dl = state.downloads[ref];
     if (dl) {
@@ -169,6 +378,13 @@ function renderDownloadCell(p) {
   var dl = p.download || {};
   var status = dl.status || "";
   var model = p.model || "";
+
+  // Strata owns its weights (setup.sh → Strata-data): the HF download cell is
+  // not applicable — badge it Cached regardless of what cached/download fields
+  // say, so an old backend's repo-id error can never render Error/Retry here.
+  if (p.engine === "strata") {
+    return '<td class="col-dl"><span class="dl-badge dl-cached">Cached</span></td>';
+  }
 
   // Already on disk → green badge, no action needed.
   if (p.cached && status !== "downloading" && status !== "pending") {
@@ -240,10 +456,14 @@ function renderProfileTable() {
     var kvCell = (typeof kv === "number")
       ? (kv > 0 ? esc(fmtGb(kv)) : '<span class="tag tag-off">RAM</span>')
       : "–";
+    // Strata owns its model files + GPU layout — llama VRAM/KV math is N/A; badge instead.
+    var vramCell = p.engine === "strata"
+      ? '<span class="engine-badge">Strata</span>'
+      : (est ? est.toFixed(1) + " GB" : "–");
     return '<tr data-profile="' + esc(p.name) + '" class="' + active + '">' +
       '<td class="td-profile">' + esc(p.name) + "</td>" +
       '<td class="td-model" title="' + esc(p.model || "") + '">' + esc(modelName) + "</td>" +
-      '<td class="td-vram">' + (est ? est.toFixed(1) + " GB" : "–") + "</td>" +
+      '<td class="td-vram">' + vramCell + "</td>" +
       '<td class="td-kv">' + kvCell + "</td>" +
       "<td>" + gpuTag + "</td>" +
       "<td>" + dflash + "</td>" +
@@ -430,10 +650,18 @@ function fillTaskDropdown() {
     }).join("");
   sel.hidden = !names.length;
   sel.disabled = false;
-  // A fresh selection (or a no-tasks profile) resets the picked task.
-  state.selectedTask = null;
-  sel.value = "";
+  var selected = names.indexOf(state.selectedTask) >= 0 ? state.selectedTask : null;
+  state.selectedTask = selected;
+  sel.value = selected || "";
   updateLaunchGate();
+}
+
+// True when a profile declares task lanes and one must be picked before launch.
+// NOTE: an EMPTY tasks map ({}) is still truthy — profiles without tasks (e.g.
+// engine:strata, whose params are owned by strata-<model>.json) always serialize
+// "tasks": {} from the API, so gate on the key COUNT, never on object presence.
+function needsTaskSelection(p) {
+  return !!(p && p.tasks && Object.keys(p.tasks).length);
 }
 
 function updateLaunchGate() {
@@ -441,8 +669,7 @@ function updateLaunchGate() {
   if (!btn) return;
   // Mandatory: a profile with tasks must have a task picked before launch.
   // (No-target launches stay clickable and toast, matching the original UX.)
-  var tasksRequired = !!(state.selectedProfileObj && state.selectedProfileObj.tasks);
-  btn.disabled = tasksRequired && !state.selectedTask;
+  btn.disabled = needsTaskSelection(state.selectedProfileObj) && !state.selectedTask;
 }
 
 function fillLaunchCard() {
@@ -451,6 +678,7 @@ function fillLaunchCard() {
   var cuda = $("#launch-cuda");
   var summary = $("#profile-summary");
   fillTaskDropdown();
+  refreshSettingsEditors();
   if (!p) return;
   if (model) model.value = p.model || "";
   if (cuda) cuda.value = (p.cuda_devices || []).join(",");
@@ -466,6 +694,11 @@ function selectProfile(name) {
   for (var i = 0; i < state.profiles.length; i++) {
     if (state.profiles[i].name === name) { p = state.profiles[i]; break; }
   }
+  persistDirtySettings();
+  state.settingsSnapshotText = {};
+  state.settingsSnapshotMaps = {};
+  state.settingsBoxContexts = {};
+  state.settingsDirtyBoxes = {};
   state.selectedProfile = name;
   state.selectedProfileObj = p || { name: name, model: "", cuda_devices: [], params: {}, dflash2: false, tasks: {} };
   state.selectedTask = null;
@@ -490,6 +723,19 @@ function updateCmdPreview() {
   var modelEl = $("#launch-model");
   var model = (modelEl && modelEl.value) || "";
   if (!p && !model) { el.textContent = ""; return; }
+  // Strata rows: the command IS the setup-written run script; the editor's
+  // params mirror strata-<model>.json (shown after the script for reference).
+  if (p && p.engine === "strata") {
+    var sTxt = (p.strata_script || (p.strata && p.strata.script) || "run-<model>.sh");
+    var sParams = effectiveParams();
+    Object.keys(sParams || {}).forEach(function (k) {
+      var v = sParams[k];
+      if (typeof v === "boolean") { if (v) sTxt += "  " + k; }
+      else sTxt += "  " + k + " " + v;
+    });
+    el.textContent = sTxt;
+    return;
+  }
   var useDflash = !!(p && p.dflash2);
   var bin = useDflash && cfg.dflash2_bin ? cfg.dflash2_bin : cfg.llama_bin;
   var sub = useDflash ? "" : " serve";
@@ -503,7 +749,12 @@ function updateCmdPreview() {
   var keys = params ? Object.keys(params) : [];
   for (var i = 0; i < keys.length; i++) {
     var k = keys[i];
-    txt += "  " + k + " " + params[k];
+    var value = params[k];
+    if (typeof value === "boolean") {
+      if (value) txt += "  " + k;
+    } else {
+      txt += "  " + k + " " + value;
+    }
   }
   el.textContent = txt;
 }
@@ -518,7 +769,7 @@ async function launch() {
   }
   // Task mode: mandatory when the selected profile declares tasks.
   var p = state.selectedProfileObj;
-  if (state.selectedProfile && p && p.tasks && !state.selectedTask) {
+  if (state.selectedProfile && needsTaskSelection(p) && !state.selectedTask) {
     showToast("Pick a task mode first", "error");
     return;
   }
@@ -611,6 +862,7 @@ async function boot() {
   var app = $("#app-root");
   if (!app) return;
 
+  wireSettingsEditors();
   var launchBtn = $("#launch-btn");
   if (launchBtn) launchBtn.addEventListener("click", launch);
   var stopBtn = $("#stop-btn");
@@ -622,7 +874,13 @@ async function boot() {
   });
   var taskSel = $("#launch-task");
   if (taskSel) taskSel.addEventListener("change", function () {
-    state.selectedTask = taskSel.value || null;
+    var nextTask = taskSel.value || null;
+    if (state.selectedTask !== nextTask && state.settingsDirtyBoxes.task) {
+      persistSettingsBox("task");
+      state.settingsDirtyBoxes.task = false;
+    }
+    state.selectedTask = nextTask;
+    refreshSettingsEditors();
     updateCmdPreview();
     updateLaunchGate();
   });

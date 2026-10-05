@@ -29,7 +29,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 import uvicorn
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from model_manager import (
     ModelManager,
@@ -42,6 +42,9 @@ from model_manager import (
     query_gpu_memory_breakdown,
     _estimate_kv_cache_gb,
     _explicit_kv_offload,
+    strata_config_params,
+    _resolve_strata_script,
+    strata_dir,
 )
 from model_downloader import DownloadManager
 from llama_params import param_registry
@@ -92,7 +95,7 @@ def _llm_url() -> str:
     return f"http://{host}:{mm.port}"
 
 
-# Hosted tools (Sculpt Studio at /sculpt/) — discovered at runtime, optional.
+# Hosted tools (Mesh Studio at /sculpt/) — discovered at runtime, optional.
 TOOLS = mount_tools(app, mm._config, PROJECT_ROOT, _llm_url)
 
 
@@ -271,50 +274,65 @@ async def get_profiles():
     for name in profiles:
         try:
             p = mm.load_profile(name)
-            est_vram = None if getattr(p, "engine", "llama") == "strata" else vram_estimate(p.model, dict(p.params or {}), p.cuda_devices)
-            dl = dl_states.get(p.model) or {}
-            cached = mm.is_model_cached(p.model) or dl.get("status") == "cached"
+            is_strata = getattr(p, "engine", "llama") == "strata"
+            est_vram = None if is_strata else vram_estimate(p.model, dict(p.params or {}), p.cuda_devices)
             result.append({
                 "name": name,
                 "model": p.model,
                 "engine": getattr(p, "engine", "llama"),
                 "cuda_devices": p.cuda_devices,
                 "description": p.description,
-                "params": p.params,
+                # Strata rows expose the engine config's args as `params` — the
+                # settings editor edits strata-<model>.json, not the YAML.
+                "params": strata_config_params(p) if is_strata else p.params,
+                "strata_script": (str(_resolve_strata_script(p.strata.get("dir") or strata_dir(), p.strata.get("script")) or "") if is_strata else ""),
                 "dflash2": bool(p.dflash2),
                 "bin_override": getattr(p, "bin_override", None) or "",
                 "tasks": p.tasks,
                 "vram_est_gb_per_gpu": est_vram,
                 "kv_cache_gb": profile_kv_cache_gb(p),
-                "cached": cached,
-                "download": dl,
+                **_cache_fields(p, dl_states),
             })
         except Exception as e:
             result.append({"name": name, "error": str(e)})
     return {"profiles": result}
 
 
+def _cache_fields(p: "ModelProfile", dl_states: dict) -> dict:
+    """cached + download keys for a profile row.
+
+    Strata owns its model files (./setup.sh → Strata-data), so the HF cache and
+    the download registry never apply — an informational 'model' string would
+    otherwise surface as a bogus repo-id error with a Retry button, and readiness
+    is really launch-time script resolution (503 from /api/launch). llama rows
+    keep the existing semantics byte-for-byte.
+    """
+    if getattr(p, "engine", "llama") == "strata":
+        return {"cached": True, "download": {}}
+    dl = dl_states.get(p.model) or {}
+    return {"cached": mm.is_model_cached(p.model) or dl.get("status") == "cached", "download": dl}
+
+
 @app.get("/api/profiles/{name}")
 async def get_profile(name: str):
     try:
         p = mm.load_profile(name)
-        est_vram = None if getattr(p, "engine", "llama") == "strata" else vram_estimate(p.model, dict(p.params or {}), p.cuda_devices)
+        is_strata = getattr(p, "engine", "llama") == "strata"
+        est_vram = None if is_strata else vram_estimate(p.model, dict(p.params or {}), p.cuda_devices)
         dl_states = download_mgr.get_all_states()
-        dl = dl_states.get(p.model) or {}
-        cached = mm.is_model_cached(p.model) or dl.get("status") == "cached"
         return {
             "name": p.name,
             "model": p.model,
             "engine": getattr(p, "engine", "llama"),
             "cuda_devices": p.cuda_devices,
             "description": p.description,
-            "params": p.params,
+            "params": strata_config_params(p) if is_strata else p.params,
+            "strata_script": (str(_resolve_strata_script(p.strata.get("dir") or strata_dir(), p.strata.get("script")) or "") if is_strata else ""),
             "dflash2": bool(p.dflash2),
             "tasks": p.tasks,
             "vram_est_gb_per_gpu": est_vram,
             "kv_cache_gb": profile_kv_cache_gb(p),
-            "cached": cached,
-            "download": dl,
+            **_cache_fields(p, dl_states),
         }
     except FileNotFoundError as e:
         raise HTTPException(404, str(e))
@@ -424,9 +442,62 @@ async def delete_profile(name: str):
     return {"status": "deleted", "name": name}
 
 
+class UpdateProfileParamsRequest(BaseModel):
+    # Delta semantics: `updated` sets/overwrites flags (empty-string value removes),
+    # `removed` deletes listed flags; applied to the base params or one task lane.
+    updated: dict[str, str] = Field(default_factory=dict)
+    removed: Optional[list[str]] = None
+    task: Optional[str] = None
+
+
+@app.post("/api/profiles/{name}/params")
+async def update_profile_params(name: str, req: UpdateProfileParamsRequest):
+    """Apply flag deltas to the base profile or one task lane. Strata rows are
+    the exception: their launch parameters live in strata-<model>.json (the run
+    script's --config), so their deltas go there instead of the YAML."""
+    try:
+        engine = getattr(mm.load_profile(name), "engine", "llama")
+    except FileNotFoundError:
+        raise HTTPException(404, f"Profile not found: {name}")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if engine == "strata":
+        if req.task is not None:
+            raise HTTPException(400, "Strata profiles have no task lanes")
+        try:
+            changed, params = mm.update_strata_config_params(name, req.updated, req.removed)
+        except FileNotFoundError as e:
+            raise HTTPException(503, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return {
+            "status": "updated" if changed else "unchanged",
+            "name": name,
+            "task": None,
+            "params": params,
+        }
+    try:
+        changed, profile = mm.update_profile_params_lines(
+            name, req.updated, req.removed, req.task
+        )
+    except FileNotFoundError:
+        raise HTTPException(404, f"Profile not found: {name}")
+    except KeyError as e:
+        raise HTTPException(404, f"Task {str(e.args[0])!r} not found on profile {name!r}")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    target = profile.params if req.task is None else profile.tasks[req.task]
+    return {
+        "status": "updated" if changed else "unchanged",
+        "name": name,
+        "task": req.task,
+        "params": dict(target),
+    }
+
+
 @app.get("/api/downloads")
 async def get_downloads():
-    """Return the current state of all tracked downloads."""
     return download_mgr.get_all_states()
 
 

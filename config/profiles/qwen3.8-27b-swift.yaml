@@ -26,6 +26,9 @@ model: ukisai/Swift-Qwen3.8-27B-GGUF:Q8_0
 kv_offload: true
 tasks:
   coding:
+    # Effort lanes per user spec (2026-10): low for code, medium for philosophy.
+    # Template supports xhigh(default)/medium/low — 'high' would raise here.
+    --reasoning-effort: 'low'
     --temp: '0.7'
     --top-p: '0.8'
     --top-k: '20'
@@ -33,6 +36,7 @@ tasks:
     --presence-penalty: '1.5'
     --repeat-penalty: '1.1'
   philosophy:
+    --reasoning-effort: 'medium'
     --temp: '1.0'
     --top-p: '.95'
     --top-k: '20'

@@ -8,6 +8,8 @@ Covers:
 """
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -223,6 +225,139 @@ def test_profile_endpoints_carry_kv_cache_gb(client, tmp_path, monkeypatch):
         (profile_dir / "kvprof.yaml").unlink(missing_ok=True)
 
 
+# -- profile launch-settings editor (POST /api/profiles/{name}/params) --------
+
+import yaml  # noqa: E402
+
+
+@pytest.fixture()
+def profiles_api(tmp_path, monkeypatch):
+    """Server pointed at an isolated temp profiles dir with one task-bearing test
+    profile — never touches config/profiles/ live. Yields (client, path, read)."""
+    import model_manager_server as srv
+
+    from fastapi.testclient import TestClient  # noqa: F401
+
+    profile_dir = tmp_path / "profiles"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(srv.mm, "profiles_dir", profile_dir)
+    (profile_dir / "editme.yaml").write_text(yaml.safe_dump({
+        "-c": "262144",
+        "--temp": "0.9",
+        "--top-k": 50,               # int on purpose — quoting churn is the regression to guard
+        "model": "org/Test-Model-GGUF:Q8_0",
+        "tasks": {
+            "coding": {"--temp": "0.7"},
+        },
+    }))
+
+    with TestClient(srv.app) as c:
+        yield c, profile_dir / "editme.yaml"
+
+
+def _read_yaml(path):
+    return yaml.safe_load(path.read_text()) or {}
+
+
+def test_update_profile_params_base_and_task(profiles_api):
+    client, path = profiles_api
+
+    r = client.post("/api/profiles/editme/params", json={"updated": {"--temp": "0.5"}})
+    assert r.status_code == 200, r.text
+    data = _read_yaml(path)
+    assert str(data["--temp"]).strip() == "0.5"
+
+    # Task-targeted edit adds a new flag into one task's map only.
+    r2 = client.post("/api/profiles/editme/params", json={"task": "coding", "updated": {"--top-p": "0.8"}})
+    assert r2.status_code == 200, r2.text
+    data = _read_yaml(path)
+    assert str(data["tasks"]["coding"].get("--top-p")).strip() == "0.8"
+
+
+def test_update_profile_params_remove_flag(profiles_api):
+    client, path = profiles_api
+
+    # Empty string value means "remove that flag".
+    r = client.post("/api/profiles/editme/params", json={"updated": {"--temp": ""}})
+    assert r.status_code == 200, r.text
+    data = _read_yaml(path)
+    assert "--temp" not in data
+
+
+def test_update_profile_params_noop_does_not_rewrite_file(profiles_api):
+    """Click-in-and-out with no edit must NOT rewrite the YAML: status is
+    'unchanged' AND --top-k keeps its int form (string-normalized comparison)."""
+    client, path = profiles_api
+
+    before_text = path.read_text()
+    r = client.post("/api/profiles/editme/params", json={
+        # identical values as on disk; '--top-k': '50' vs YAML int 50 must be a no-op
+        "updated": {"-c": "262144", "--temp": "0.9", "--top-k": "50"},
+    })
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "unchanged"
+    # File byte-for-byte untouched — no re-dump, so quote style can't churn.
+    assert path.read_text() == before_text
+
+
+def test_update_profile_params_changes_only_the_requested_yaml_line(profiles_api):
+    client, path = profiles_api
+    before = (
+        "-c: '262144'\n"
+        "--temp: '0.9'\n"
+        "--top-k: 50  # keep this comment\n"
+        "# model note stays attached\n"
+        "model: org/Test-Model-GGUF:Q8_0\n"
+        "tasks:\n"
+        "  # lane note stays too\n"
+        "  coding:\n"
+        "    --temp: '0.7'\n"
+    )
+    path.write_text(before)
+
+    r = client.post("/api/profiles/editme/params", json={"updated": {"-c": "32768"}})
+    assert r.status_code == 200, r.text
+    after = path.read_text()
+    changed = [(old, new) for old, new in zip(before.splitlines(), after.splitlines()) if old != new]
+    assert len(changed) == 1
+    assert after.splitlines()[0].startswith("-c:")
+    assert "# model note stays attached" in after
+    assert "# lane note stays too" in after
+
+
+def test_update_profile_params_rejects_non_flag_keys(profiles_api):
+    client, path = profiles_api
+
+    r = client.post("/api/profiles/editme/params", json={
+        "updated": {"model_ref_garbage": "x", "-": "y"},  # no leading '-', or bare '-'
+    })
+    assert r.status_code == 200, r.text
+    data = _read_yaml(path)
+    assert "model_ref_garbage" not in data and "-" not in data
+
+
+def test_update_profile_params_unknown_task_404(profiles_api):
+    client, path = profiles_api
+
+    r = client.post("/api/profiles/editme/params", json={"task": "nope-task", "updated": {"--temp": "1"}})
+    assert r.status_code == 404
+
+
+def test_update_profile_params_unknown_profile_404(profiles_api):
+    client, path = profiles_api
+
+    r = client.post("/api/profiles/does-not-exist-xyz/params", json={"updated": {"--temp": "1"}})
+    assert r.status_code == 404
+
+
+def test_update_profile_params_path_traversal_rejected(profiles_api):
+    """The LAN-safety gate: '..' in the name must never reach the filesystem."""
+    client, path = profiles_api
+
+    for evil in ("..%2Fevil", "a/../../x"):  # urlencoded traversal + literal slash-sep attempt
+        r = client.post(f"/api/profiles/{evil}/params", json={"updated": {"--temp": "1"}})
+        assert r.status_code in (400, 307, 404), f"{evil!r} → {r.status_code}"
+
 # -- strata engine API surfaces --------------------------------------------------
 
 def test_launch_strata_uninstalled_returns_503(tmp_path, monkeypatch):
@@ -262,3 +397,164 @@ def test_profiles_rows_carry_engine_and_null_estimates(tmp_path, monkeypatch):
         assert row["engine"] == "strata"
         assert row["vram_est_gb_per_gpu"] is None
         assert row["kv_cache_gb"] is None
+
+
+def test_strata_row_never_carries_hf_download_state(tmp_path, monkeypatch):
+    """Strata owns its files (setup.sh → Strata-data). The HF download registry must not
+    attach to a strata profile — an informational model string produced a repo-id ERROR +
+    Retry button and poisoned `cached`, which read as 'launch blocked' in the dashboard."""
+    import model_manager as mm
+    import model_manager_server as srv
+    from fastapi.testclient import TestClient
+
+    cfg = tmp_path / "cfg"
+    mgr = mm.ModelManager(config_dir=cfg)
+    info_ref = "Qwen/Qwen3.8-Flash-Next-GGUF (IQ3_XXS via Strata setup v0.1.39)"  # not a valid repo id — on purpose
+    mgr.save_profile(mm.ModelProfile(
+        name="strata-x", model=info_ref, engine="strata", strata={"dir": "/opt/Strata"}))
+    monkeypatch.setattr(srv, "mm", mgr)
+
+    class DeadDL:  # every llama lookup says 'not cached'; get_all_states returns a stale error entry
+        def is_model_cached(self, ref): return False
+        def get_all_states(self):
+            return {info_ref: {"status": "error", "error": "Repo id must use alphanumeric chars..."}}
+
+    monkeypatch.setattr(srv, "download_mgr", DeadDL())
+    with TestClient(srv.app) as c:
+        for url in ("/api/profiles", "/api/profiles/strata-x"):
+            body = c.get(url).json()
+            row = body["profiles"][0] if "profiles" in body else body
+            assert row["cached"] is True, f"{url}: strata rows must read ready, not download-error"
+            assert row["download"].get("status") != "error", url
+
+        # llama profiles keep the old semantics: uncached + error entry surfaces unchanged
+        mgr.save_profile(mm.ModelProfile(name="llama-y", model=info_ref))
+        r = c.get("/api/profiles/llama-y").json()
+        assert r["cached"] is False and r["download"]["status"] == "error"
+
+
+def test_cmdline_is_strata_server():
+    """Matcher must hit the real run-script shape (exec .venv/bin/python serve/server.py)
+    and reject unrelated python — same narrowness bar as _cmdline_is_llama_server."""
+    import model_manager as mm
+    M = mm.ModelManager
+    assert M._cmdline_is_strata_server(
+        ["/home/u/Strata/.venv/bin/python", "/home/u/Strata/serve/server.py",
+         "--engine", "strata", "--config", "/home/u/Strata/strata-iq3_xxs.json", "--port", "8080"])
+    assert M._cmdline_is_strata_server(["strata", "--pack", "/x/pack"])   # native exe, bare
+    assert not M._cmdline_is_strata_server(["python", "-m", "http.server"])
+    assert not M._cmdline_is_strata_server([])
+
+
+def test_adopts_external_strata_with_engine_key(tmp_path, monkeypatch):
+    """An out-of-band Strata serve on our port must be adopted AND stamped engine:strata —
+    otherwise stop() gives it llama SIGTERM semantics and KV math runs on nonsense."""
+    import json as _json
+    import model_manager as mm
+    sleep_script = tmp_path / "sleeper.py"
+    sleep_script.write_text("import time\ntime.sleep(360)\n")
+    argv = [sys.executable, str(sleep_script), "/opt/Strata/serve/server.py",
+            "--engine", "strata", "--port", "18975"]
+    proc = subprocess.Popen(argv, start_new_session=True,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        mgr = mm.ModelManager(config_dir=tmp_path / "cfg")
+        monkeypatch.setattr(mgr, "pid_file", tmp_path / ".pid")
+        monkeypatch.setattr(mgr, "state_file", tmp_path / ".state.json")
+        monkeypatch.setattr(type(mgr), "port", property(lambda self: 18975))
+        # conftest pins _find_external_llama_server to None for isolation — opt back in (adoption tests' pattern)
+        orig = mm.ModelManager._orig_find_external_llama_server
+        mgr._find_external_llama_server = orig.__get__(mgr, type(mgr))
+
+        assert mgr._adopt_external_if_present() is True
+        state = _json.loads((tmp_path / ".state.json").read_text())
+        assert state["pid"] == proc.pid
+        assert state["engine"] == "strata"
+    finally:
+        try:
+            os.kill(proc.pid, signal.SIGTERM)
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+
+
+def test_strata_launch_after_adoption_reports_already_running(tmp_path, monkeypatch):
+    """Double-launch guard must cover strata too (single PID slot == engine exclusivity)."""
+    import model_manager as mm
+    sleep_script = tmp_path / "sleeper.py"
+    sleep_script.write_text("import time\ntime.sleep(360)\n")
+    argv = [sys.executable, str(sleep_script), "/opt/Strata/serve/server.py", "--port", "18976"]
+    proc = subprocess.Popen(argv, start_new_session=True,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        mgr = mm.ModelManager(config_dir=tmp_path / "cfg")
+        monkeypatch.setattr(mgr, "pid_file", tmp_path / ".pid")
+        monkeypatch.setattr(mgr, "state_file", tmp_path / ".state.json")
+        monkeypatch.setattr(type(mgr), "port", property(lambda self: 18976))
+        orig = mm.ModelManager._orig_find_external_llama_server
+        mgr._find_external_llama_server = orig.__get__(mgr, type(mgr))
+
+        sdir = tmp_path / "Strata"
+        (sdir / ".venv").mkdir(parents=True)
+        run = sdir / "run-iq3_xxs.sh"; run.write_text("#!/bin/sh\n")
+        mgr.save_profile(mm.ModelProfile(name="st", model="m", engine="strata", strata={"dir": str(sdir)}))
+
+        assert mgr._adopt_external_if_present() is True   # port holder visible to MM first
+
+        spawned: list = []
+        real_popen = subprocess.Popen                    # recording passthrough — adoption's own check_output still works
+        monkeypatch.setattr(mm.subprocess, "Popen", lambda *a, **k: (spawned.append(a), real_popen(*a, **k))[1])
+        assert mgr.launch(profile_name="st") is None     # adopted external holds the port → refuse
+        assert not spawned                                # nothing was Popen'd
+    finally:
+        try:
+            os.kill(proc.pid, signal.SIGTERM)
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+
+
+def test_params_endpoint_routes_strata_profile_to_engine_config(tmp_path, monkeypatch):
+    """POST /params on a strata row must edit strata-<model>.json, not the YAML."""
+    import json
+
+    import model_manager as mm_mod
+    import model_manager_server as srv
+    from fastapi.testclient import TestClient
+
+    sdir = tmp_path / "Strata"
+    (sdir / ".venv").mkdir(parents=True)
+    cfg_path = sdir / "strata-x.json"
+    cfg_path.write_text(json.dumps({
+        "exe": "/x/strata", "args": ["--max-context", "131072", "--kv", "int8"],
+        "port": 8080, "gpu": [0], "layer_split": "auto",
+    }))
+    script = sdir / "run-x.sh"
+    script.write_text('#!/bin/sh\nexec python serve/server.py --engine strata --config "%s"\n' % cfg_path)
+    script.chmod(0o755)
+
+    profile_dir = tmp_path / "profiles"
+    profile_dir.mkdir()
+    monkeypatch.setattr(srv.mm, "profiles_dir", profile_dir)
+    yaml_path = profile_dir / "strx.yaml"
+    yaml_path.write_text(yaml.safe_dump({"engine": "strata", "model": "info",
+                                         "strata": {"dir": str(sdir), "script": str(script)}}))
+    before_yaml = yaml_path.read_text()
+
+    with TestClient(srv.app) as c:
+        # GET surfaces the engine args as params (editor fills in)
+        row = c.get("/api/profiles/strx").json()
+        assert row["engine"] == "strata"
+        assert row["params"]["--max-context"] == "131072"
+        assert row["params"]["--gpu"] == "0"
+        assert row["strata_script"].endswith("run-x.sh")
+
+        r = c.post("/api/profiles/strx/params", json={"updated": {"--gpu": "0,1"}, "removed": []})
+        assert r.status_code == 200
+        assert r.json()["params"]["--gpu"] == "0,1"
+        assert json.loads(cfg_path.read_text())["gpu"] == [0, 1]
+        assert yaml_path.read_text() == before_yaml
+
+        # task lanes are llama-only
+        r = c.post("/api/profiles/strx/params", json={"updated": {}, "task": "coding"})
+        assert r.status_code == 400
