@@ -17,7 +17,7 @@
         <p class="subtitle" id="subtitle"></p>
       </div>
       <nav class="tool-nav" aria-label="Tools">
-        <!-- tool:sculpt --><a class="btn btn-tool" id="tool-sculpt" href="/sculpt/" title="Image → Blender clay, sculpted by the loaded vision model">Sculpt Studio →</a><!-- /tool:sculpt -->
+        <!-- tool:sculpt --><a class="btn btn-tool" id="tool-sculpt" href="/sculpt/" title="Image → Blender clay, sculpted by the loaded vision model">Mesh Studio →</a><!-- /tool:sculpt -->
       </nav>
     </header>
 
@@ -73,6 +73,17 @@
               <option value="">Select task…</option>
             </select>
           </div>
+          <!-- Editable default launch settings: click in, edit a line (flag + value),
+               click away to persist → POST /api/profiles/{name}/params -->
+          <div id="settings-editor-wrap" class="settings-editor" hidden aria-label="Launch settings">
+            <div class="section-label">Default Launch Settings</div>
+            <textarea id="editor-base" aria-label="Base launch flags" spellcheck="false" rows="5"></textarea>
+            <p class="editor-hint" id="editor-note">One flag per line — edit, then click away to save.</p>
+          </div>
+          <div id="task-override-wrap" class="settings-editor" hidden aria-label="Task override settings">
+            <div class="section-label" id="task-override-label"></div>
+            <textarea id="editor-task" aria-label="Task launch overrides" spellcheck="false" rows="3"></textarea>
+          </div>
           <div class="section-label" id="profile-summary" hidden></div>
           <pre class="cmd-preview" id="cmd-preview"></pre>
           <div class="btn-row">
@@ -85,7 +96,7 @@
       <!-- Row 3: GPU cards -->
       <section class="card gpu-section">
         <div class="card-head">
-          <h2>GPUs</h2>
+          <h2>Resources</h2>
           <div class="legend">
             <span class="legend-item"><i class="dot" style="background:var(--accent-purple)"></i>weights</span>
             <span class="legend-item"><i class="dot" style="background:var(--accent-teal)"></i>KV cache</span>
@@ -93,6 +104,24 @@
           </div>
         </div>
         <div class="gpu-grid" id="gpu-grid"></div>
+        <div class="cpu-row" id="cpu-row">
+          <div class="cpu-stat">
+            <div class="cpu-label">CPU</div>
+            <div class="cpu-value" id="cpu-pct">–</div>
+            <div class="cpu-meter"><div class="cpu-fill" id="cpu-fill"></div></div>
+          </div>
+          <div class="cpu-stat">
+            <div class="cpu-label">CPU Load</div>
+            <div class="cpu-value" id="cpu-load">–</div>
+            <div class="cpu-sub" id="cpu-cores"></div>
+          </div>
+          <div class="cpu-stat">
+            <div class="cpu-label">RAM</div>
+            <div class="cpu-value" id="cpu-mem">–</div>
+            <div class="cpu-meter"><div class="cpu-fill" id="cpu-mem-fill"></div></div>
+            <div class="cpu-sub" id="cpu-mem-sub"></div>
+          </div>
+        </div>
         <div class="empty-note" id="gpu-none" hidden>
           No GPUs detected — nvidia-smi is unavailable or no NVIDIA driver is loaded.
         </div>

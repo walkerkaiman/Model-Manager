@@ -9,6 +9,7 @@ var state = {
   config: null,
   status: null,
   gpus: [],
+  cpu: null,
   history: [],
   profiles: [],
   downloads: {},
@@ -293,10 +294,12 @@ async function loadInitial() {
     api("/api/profiles").catch(function () { return { profiles: [] }; }),
     api("/api/categories").catch(function () { return { categories: [], total: 0 }; }),
     api("/api/downloads").catch(function () { return {}; }),
+    api("/api/cpu").catch(function () { return null; }),
   ]);
   state.config = res[0];
   state.status = res[1];
   state.gpus = (res[2] && res[2].gpus) || [];
+  state.cpu = (res[6] && res[6].cpu) || [];
   state.profiles = ((res[3] && res[3].profiles) || []).filter(function (p) { return !p.error; });
   state.categories = (res[4] && res[4].categories) || [];
   state.downloads = res[5] || {};
@@ -309,13 +312,16 @@ async function refreshAll() {
       api("/api/gpus").catch(function () { return null; }),
       api("/api/status").catch(function () { return null; }),
       api("/api/downloads").catch(function () { return null; }),
+      api("/api/cpu").catch(function () { return null; }),
     ]);
     if (res[0]) state.gpus = res[0].gpus || [];
+    if (res[3]) state.cpu = res[3];
     if (res[1]) state.status = res[1];
     if (res[2]) state.downloads = res[2] || {};
     syncDownloadsToProfiles();
     renderStatus();
     renderGpus();
+    renderCpu();
     renderProfileTable();
     renderSubtitle();
   } catch (e) { /* transient — keep last good state */ }
@@ -636,6 +642,39 @@ function renderGpus() {
   }).join("");
 }
 
+// CPU + RAM row in the Resources card. Pulled from /api/cpu every poll cycle;
+// a single aggregate utilization % (1s delta over /proc/stat), 1-min load avg,
+// and RAM used/total with its own meter. Falls back to "–" if the backend
+// didn't send data yet (first paint before the first fetch resolves).
+function renderCpu() {
+  var row = document.getElementById("cpu-row");
+  if (!row || !state.cpu) return;
+  var c = state.cpu;
+  var cpuPct = (typeof c.cpu_pct === "number") ? c.cpu_pct : 0;
+  var mem = c.mem || {};
+  var load1 = c.load_avg && typeof c.load_avg[0] === "number" ? c.load_avg[0] : 0;
+
+  document.getElementById("cpu-pct").textContent = cpuPct.toFixed(0) + "%";
+  document.getElementById("cpu-fill").style.width = Math.min(100, cpuPct).toFixed(1) + "%";
+  document.getElementById("cpu-load").textContent = load1.toFixed(2);
+  document.getElementById("cpu-cores").textContent = (c.cores || 1) + " cores";
+
+  var memEl = document.getElementById("cpu-mem");
+  var memFill = document.getElementById("cpu-mem-fill");
+  var memSub = document.getElementById("cpu-mem-sub");
+  if (memEl && memFill && memSub) {
+    if (typeof mem.total_gb === "number") {
+      memEl.textContent = mem.pct.toFixed(0) + "%";
+      memFill.style.width = Math.min(100, mem.pct).toFixed(1) + "%";
+      memSub.textContent = fmtGb(mem.used_gb) + " of " + fmtGb(mem.total_gb);
+    } else {
+      memEl.textContent = "–";
+      memFill.style.width = "0%";
+      memSub.textContent = "";
+    }
+  }
+}
+
 
 
 // ── selection + launch card ──────────────────────────────────────────────────
@@ -895,6 +934,7 @@ async function boot() {
   renderProfileTable();
   renderStatus();
   renderGpus();
+  renderCpu();
   renderSubtitle();
   updateCmdPreview();
 

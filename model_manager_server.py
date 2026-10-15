@@ -241,6 +241,71 @@ def get_gpus():
     return {"gpus": gpus, "history": GPU_HISTORY, "kv_summary": kv}
 
 
+def _cpu_stats():
+    """Live CPU utilization + load average + RAM, read straight from /proc.
+
+    No psutil dependency: utilization is a 1-second delta over /proc/stat
+    (idle vs total jiffies). Load avg from /proc/loadavg, RAM from /proc/meminfo.
+    Sync handler runs in a worker thread so the event loop stays responsive —
+    same model as the blocking nvidia-smi call in /api/gpus.
+    """
+    try:
+        def _read_stat():
+            with open("/proc/stat") as f:
+                parts = f.readline().split()
+            vals = [int(x) for x in parts[1:]]
+            idle = vals[3] + (vals[4] if len(vals) > 4 else 0)  # idle + iowait
+            return idle, sum(vals)
+
+        idle1, total1 = _read_stat()
+        time.sleep(1.0)
+        idle2, total2 = _read_stat()
+        dt = total2 - total1
+        didle = idle2 - idle1
+        cpu_pct = round(100.0 * (dt - didle) / dt, 1) if dt else 0.0
+
+        load_avg = [1.0, 1.0, 1.0]
+        try:
+            with open("/proc/loadavg") as f:
+                la = f.read().split()[:3]
+            load_avg = [float(x) for x in la]
+        except Exception:
+            pass
+
+        cores = os.cpu_count() or 1
+
+        mem = {}
+        try:
+            info = {}
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    k, _, rest = line.partition(":")
+                    bits = rest.strip().split()
+                    if bits:
+                        info[k] = int(bits[0]) * 1024  # KiB -> bytes
+            total = info.get("MemTotal", 0)
+            avail = info.get("MemAvailable", info.get("MemFree", 0))
+            used = max(0, total - avail)
+            mem = {
+                "total_gb": round(total / 1e9, 1),
+                "used_gb": round(used / 1e9, 1),
+                "pct": round(100.0 * used / total, 1) if total else 0.0,
+            }
+        except Exception:
+            pass
+
+        return {"cpu_pct": cpu_pct, "cores": cores, "load_avg": load_avg, "mem": mem}
+    except Exception:
+        return {"cpu_pct": 0.0, "cores": os.cpu_count() or 1,
+                "load_avg": [0.0, 0.0, 0.0], "mem": {}}
+
+
+@app.get("/api/cpu")
+def get_cpu():
+    """Live CPU utilization + load average + RAM for the Resources card."""
+    return _cpu_stats()
+
+
 @app.get("/api/categories")
 async def get_categories():
     return {"categories": param_registry.categories, "total": param_registry.total}

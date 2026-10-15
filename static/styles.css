@@ -366,6 +366,45 @@ a.btn-tool:hover { filter: brightness(1.2); }
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
+
+/* CPU / RAM row in the Resources card */
+.cpu-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 16px; }
+.cpu-stat {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cpu-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+.cpu-value {
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.cpu-meter {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border-soft);
+  overflow: hidden;
+}
+.cpu-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 3px;
+  background: var(--accent-purple);
+  transition: width 400ms ease;
+}
+.cpu-sub { font-size: 12px; color: var(--text-muted); }
 .gpu-vram-sub { font-size: 12px; color: var(--text-muted); }
 
 /* ═══════════════ Profile table ═══════════════ */
@@ -532,6 +571,7 @@ tr.active .btn-mini { background: var(--accent-purple); border-color: var(--acce
   .content { padding: 16px 16px 24px; }
 
   .gpu-grid { grid-template-columns: 1fr; }
+  .cpu-row { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 480px) {

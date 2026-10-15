@@ -113,6 +113,39 @@ def test_api_gpus_history_capped(client):
     assert len(data["history"]) <= srv.HISTORY_CAP
 
 
+# -- /api/cpu endpoint (CPU + RAM telemetry) ----------------------------------
+
+def test_api_cpu_shape(client):
+    resp = client.get("/api/cpu")
+    assert resp.status_code == 200
+    d = resp.json()
+    assert set(d.keys()) == {"cpu_pct", "cores", "load_avg", "mem"}
+    assert isinstance(d["cpu_pct"], (int, float)) and 0 <= d["cpu_pct"] <= 100
+    assert isinstance(d["cores"], int) and d["cores"] >= 1
+    assert len(d["load_avg"]) == 3 and all(isinstance(x, (int, float)) for x in d["load_avg"])
+    m = d["mem"]
+    for key in ("total_gb", "used_gb", "pct"):
+        assert key in m, f"missing mem key {key}"
+
+
+def test_api_cpu_mem_used_leaves_total(client):
+    # used can't exceed total; pct must match used/total within rounding.
+    m = client.get("/api/cpu").json()["mem"]
+    if m.get("total_gb", 0) > 0:
+        assert m["used_gb"] <= m["total_gb"] + 0.1
+        assert abs(m["pct"] - (100.0 * m["used_gb"] / m["total_gb"])) < 1.0
+
+
+# -- Resources row wiring ------------------------------------------------------
+
+def test_index_has_cpu_row(client):
+    # The Resources card now carries the CPU/RAM row; served HTML must contain it.
+    html = client.get("/").text
+    assert 'id="cpu-row"' in html
+    for id_ in ("cpu-pct", "cpu-fill", "cpu-load", "cpu-cores", "cpu-mem", "cpu-mem-fill", "cpu-mem-sub"):
+        assert f'id="{id_}"' in html
+
+
 # -- dashboard page + static files --------------------------------------------
 
 def test_index_serves_dashboard(client):
