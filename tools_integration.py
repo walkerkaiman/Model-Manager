@@ -1,6 +1,6 @@
 """Optional tools hosted inside the Model Manager dashboard.
 
-Sculpt Studio (image → Blender clay, repo `blender-image-sculpt`) mounts at
+Mesh Studio (image → Blender clay, repo `blender-image-sculpt`) mounts at
 /sculpt/ and uses whatever vision model Model Manager is serving as its AI
 sculptor. The repo is found at runtime — never hardcoded:
 
@@ -44,7 +44,7 @@ def mount_tools(app, config: dict[str, Any], project_root: Path,
     """Mount every available tool; return their descriptors for /api/tools."""
     tools = []
     repo = find_sculpt_repo(config, project_root)
-    entry = {"id": "sculpt", "name": "Sculpt Studio", "path": "/sculpt/",
+    entry = {"id": "sculpt", "name": "Mesh Studio", "path": "/sculpt/",
              "description": "Image → native Blender clay sculpt, AI-driven by the loaded vision model",
              "available": False, "repo": str(repo) if repo else None}
     if repo is None:
