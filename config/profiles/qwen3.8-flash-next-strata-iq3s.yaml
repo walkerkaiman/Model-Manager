@@ -7,7 +7,7 @@
 # Strata serves on the SAME :8080 so Hermes' provider config survives engine swaps untouched.
 description: "Qwen3.8 Flash-Next (Strata engine, IQ3_S GSQ-RCO) — quality pick; low-RAM resident mode on this 60 GB PC; OpenAI+Anthropic API on shared :8080"
 engine: strata
-model: ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF (IQ3_S via Strata setup v0.1.39)   # informational — the llama -hf path is never built for engine:strata
+model: ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF   # informational — the llama -hf path is never built for engine:strata (never pin a Strata setup version here; it goes stale)
 strata:
   dir: /home/kaiman/Documents/Software-Repos/Strata
   # Explicit script REQUIRED: the repo holds several run-*.sh and the resolver raises on ambiguity
