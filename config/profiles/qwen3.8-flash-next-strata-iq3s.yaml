@@ -5,7 +5,7 @@
 # experts, the rest is copied into RAM once (resident variant, single-GPU — the engine has no layer split for it).
 # Engines are mutually exclusive (user rule): MM's single PID slot means starting this stops the other Strata row.
 # Strata serves on the SAME :8080 so Hermes' provider config survives engine swaps untouched.
-description: "Qwen3.8 Flash-Next (Strata engine, IQ3_S GSQ-RCO) — quality pick; low-RAM resident mode on this 60 GB PC; OpenAI+Anthropic API on shared :8080"
+description: "Qwen3.8 Flash-Next (Strata engine, IQ3_S GSQ-RCO) — quality pick; low-RAM resident mode on this 60 GB PC; OpenAI+Anthropic API on shared :8080; VISION on (mmproj BF16 in strata-iq3_s.json 'vision' section, GPU encoder, 1024 MiB VRAM reserved — active at next engine start)"
 engine: strata
 model: ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF   # informational — the llama -hf path is never built for engine:strata (never pin a Strata setup version here; it goes stale)
 strata:

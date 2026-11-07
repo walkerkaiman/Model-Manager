@@ -1,0 +1,43 @@
+-c: '32768'
+-ngl: auto
+-fa: 'on'
+-ctk: q8_0
+-ctv: q8_0
+--temp: '1.0'
+--top-k: '20'
+--top-p: '0.95'
+--repeat-penalty: '1.1'
+cuda_devices:
+- '0'
+description: "Qwen3-VL-8B-Instruct (unsloth) Q4_K_M — the vision utility lane. Dense 8B: ~4.7 GB weights + ~1.1 GB mmproj + Q8 KV at 32k ctx all fit one 3090 with room to spare. Vision is automatic: -hf downloads the repo's mmproj-BF16 and --mmproj-auto (default on) wires it in — no --mmproj flag needed. Instruct build: the GGUF chat template has NO enable_thinking switch, so this profile carries no --reasoning/--reasoning-effort flags (they would raise or be inert at launch)."
+kv_offload: true
+# Same modern build the Ornith row uses (Documents/Llama.cpp, knows the qwen3vl arch).
+bin: /home/kaiman/Documents/Llama.cpp/llama-server
+# Single-file quant-tag ref -> -hf unsloth/Qwen3-VL-8B-Instruct-GGUF:Q4_K_M
+model: unsloth/Qwen3-VL-8B-Instruct-GGUF:Q4_K_M
+tasks:
+  # Sampling lanes mirror the Qwen profiles MINUS the effort flags (no thinking template).
+  coding:
+    --temp: '0.7'
+    --top-p: '0.8'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '1.5'
+    --repeat-penalty: '1.1'
+  philosophy:
+    --temp: '1.0'
+    --top-p: '0.95'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '0.0'
+    --repeat-penalty: '1.0'
+  # Tool-call mode — JEV/System-One lane (see skill jev-style-local-decisions):
+  # greedy deterministic emission of the call/typed answer.
+  toolcall:
+    -np: '8'
+    --temp: '0'
+    --top-p: '0.8'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '0.0'
+    --repeat-penalty: '1.0'
