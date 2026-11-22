@@ -7,6 +7,7 @@ can drive it against a stub http.server.
 
 import difflib
 import json
+import time
 import os
 import urllib.error
 import urllib.parse
@@ -163,3 +164,50 @@ def execute_command(client: "MMClient", action: str, arg: Optional[str]) -> str:
     suffix = f" [task {task}]" if task else ""
     return (f"launching {arg}{suffix} (pid {r.get('pid')}); model load takes "
             "minutes. Watch with: model status")
+
+
+LOAD_MSG_FAILED = "❌ %s failed to load — serve process exited before becoming healthy."
+WATCH_INTERVAL_S = 5.0
+WATCH_TIMEOUT_S = 900.0
+
+
+def watch_load(status_fn, profile, notify, *, interval=WATCH_INTERVAL_S,
+               timeout=WATCH_TIMEOUT_S, sleep=time.sleep,
+               monotonic=time.monotonic, cancelled=None):
+    """Poll status_fn()->(payload, err) until the launched profile resolves.
+
+    Calls notify(text) exactly once on a terminal outcome. Returns the
+    outcome string: loaded | process_died | superseded | timeout |
+    api_unreachable | cancelled. Never raises from polling itself.
+    """
+    deadline = monotonic() + timeout
+    errors = 0
+    while True:
+        sleep(interval)
+        if cancelled and cancelled():
+            return "cancelled"
+        payload, err = status_fn()
+        if err or not isinstance(payload, dict):
+            errors += 1
+            if errors >= 3:
+                notify(f"❌ {profile}: Model Manager API unreachable — "
+                       "load status unknown. Check the model-manager service.")
+                return "api_unreachable"
+            continue
+        errors = 0
+        if payload.get("running"):
+            if payload.get("healthy"):
+                got = payload.get("profile")
+                if got == profile:
+                    notify(f"✅ {profile} loaded — healthy "
+                           f"(pid {payload.get('pid')}, port {payload.get('port')})")
+                    return "loaded"
+                notify(f"⚠️ {profile} superseded — serve is now '{got}'.")
+                return "superseded"
+        else:
+            notify(LOAD_MSG_FAILED % profile)
+            return "process_died"
+        if monotonic() >= deadline:
+            notify(f"⏱ {profile} not healthy after {int(timeout // 60)} min — "
+                   "check 'model status' or the Model Manager dashboard.")
+            return "timeout"
