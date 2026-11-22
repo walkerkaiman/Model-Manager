@@ -159,14 +159,16 @@ def execute_command(client: "MMClient", action: str, arg: Optional[str]) -> str:
     r, err = client.launch(arg, task)
     if err:
         return f"launch failed: {err}"
+    r = r or {}
     if r.get("status") == "already_running":
         return f"already running (pid {r.get('pid')}) — use 'model switch {arg}'"
     suffix = f" [task {task}]" if task else ""
-    return (f"launching {arg}{suffix} (pid {r.get('pid')}); model load takes "
+    return (f"{LAUNCHING_PREFIX}{arg}{suffix} (pid {r.get('pid')}); model load takes "
             "minutes. Watch with: model status")
 
 
 LOAD_MSG_FAILED = "❌ %s failed to load — serve process exited before becoming healthy."
+LAUNCHING_PREFIX = "launching "  # shared: execute_command produces, hook detects
 WATCH_INTERVAL_S = 5.0
 WATCH_TIMEOUT_S = 900.0
 

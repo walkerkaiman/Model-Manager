@@ -243,3 +243,14 @@ def test_watch_load_cancelled():
                             cancelled=lambda: next(calls))
     assert outcome == "cancelled"
     assert notes == []
+
+
+def test_launch_reply_uses_launching_prefix(stub):
+    """The hook sniffs this exact prefix to arm the watcher — pin the contract."""
+    _Stub.routes[("GET", "/api/profiles")] = (200, {"profiles": [{"name": "p"}]})
+    _Stub.routes[("GET", "/api/profiles/p")] = (200, {"name": "p"})
+    _Stub.routes[("GET", "/api/status")] = (200, {"running": False})
+    _Stub.routes[("POST", "/api/launch")] = (200, {"status": "launched", "pid": 5})
+    c = mm_client.MMClient(f"http://127.0.0.1:{stub.server_address[1]}")
+    reply = mm_client.execute_command(c, "launch", "p")
+    assert reply.startswith(mm_client.LAUNCHING_PREFIX)
