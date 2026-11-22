@@ -47,3 +47,113 @@ def parse_command(text: str) -> Optional[Tuple[str, Optional[str]]]:
             return ("usage", verb)
         return (verb, parts[2])
     return None
+
+
+class MMClient:
+    """Minimal stdlib HTTP client for the Model Manager FastAPI API."""
+
+    def __init__(self, base_url: str = DEFAULT_BASE_URL, timeout: float = 10.0):
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+
+    def _request(self, method, path, body=None):
+        """-> (payload, None) or (None, error_string). Never raises."""
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(
+            self.base_url + path, data=data, method=method,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return json.loads(resp.read().decode("utf-8")), None
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode("utf-8", "replace")
+            try:
+                detail = json.loads(raw).get("detail", raw)
+            except ValueError:
+                detail = raw or str(e)
+            return None, f"{method} {path} -> HTTP {e.code}: {detail}"
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            return None, f"Model Manager API unreachable at {self.base_url} ({e})"
+
+    def status(self):
+        return self._request("GET", "/api/status")
+
+    def profiles(self):
+        return self._request("GET", "/api/profiles")
+
+    def profile(self, name):
+        return self._request("GET", "/api/profiles/" + urllib.parse.quote(name))
+
+    def launch(self, profile, task=None):
+        body = {"profile": profile}
+        if task:
+            body["task"] = task
+        return self._request("POST", "/api/launch", body)
+
+    def stop(self):
+        return self._request("POST", "/api/stop")
+
+
+def execute_command(client: "MMClient", action: str, arg: Optional[str]) -> str:
+    """Deterministic reply for a parsed command. Never raises."""
+    if action == "help":
+        return HELP_TEXT
+    if action == "usage":
+        return f"usage: model {arg} <profile-name>  — see: model help"
+
+    if action == "status":
+        st, err = client.status()
+        if err:
+            return err
+        if st.get("running"):
+            task = f" [{st['task']}]" if st.get("task") else ""
+            return (f"running: {st.get('profile')}{task} "
+                    f"(pid {st.get('pid')}, port {st.get('port')}, "
+                    f"healthy={st.get('healthy')}, engine={st.get('engine')})")
+        return "stopped: nothing running"
+
+    if action == "list":
+        profs, err = client.profiles()
+        if err:
+            return err
+        names = sorted(p["name"] for p in profs)
+        return f"profiles ({len(names)}):\n" + "\n".join(names)
+
+    if action == "stop":
+        r, err = client.stop()
+        if err:
+            return err
+        return "stopped" if r.get("status") == "stopped" else "not running"
+
+    # launch / switch
+    profs, err = client.profiles()
+    if err:
+        return err
+    names = [p["name"] for p in profs]
+    if arg not in names:
+        close = difflib.get_close_matches(arg or "", names, n=3)
+        hint = f" did you mean: {', '.join(close)}?" if close else ""
+        return f"unknown profile '{arg}'.{hint} See: model list"
+
+    prof, _ = client.profile(arg)
+    task = None
+    if prof and (prof.get("tasks") or {}):
+        task = sorted(prof["tasks"])[0]  # mirrors `mm serve` CLI defaulting
+
+    if action == "launch":
+        st, _ = client.status()
+        if st and st.get("running"):
+            return (f"already running {st.get('profile')} — "
+                    f"use 'model switch {arg}' to swap it out")
+    if action == "switch":
+        client.stop()  # not_running is fine; launch errors surface below
+
+    r, err = client.launch(arg, task)
+    if err:
+        return f"launch failed: {err}"
+    if r.get("status") == "already_running":
+        return f"already running (pid {r.get('pid')}) — use 'model switch {arg}'"
+    suffix = f" [task {task}]" if task else ""
+    return (f"launching {arg}{suffix} (pid {r.get('pid')}); model load takes "
+            "minutes. Watch with: model status")
