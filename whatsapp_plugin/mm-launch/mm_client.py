@@ -9,6 +9,7 @@ import difflib
 import json
 import time
 import os
+from pathlib import Path
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -18,8 +19,12 @@ from typing import Optional, Tuple
 DEFAULT_BASE_URL = os.environ.get("MM_API_URL", "http://127.0.0.1:8081")
 
 COMMAND_PREFIX = "model"
-VERBS_NO_ARG = ("status", "list", "stop", "help")
-VERBS_WITH_ARG = ("launch", "switch")
+VERBS_NO_ARG = ("status", "list", "stop", "help", "aliases")
+VERBS_WITH_ARG = ("launch", "switch", "alias", "unalias")
+
+# Short-name aliases, user-editable from WhatsApp (`model alias <short> <profile>`).
+ALIAS_FILE = Path(os.environ.get(
+    "MM_ALIASES_FILE", str(Path(__file__).resolve().parent / "aliases.json")))
 
 HELP_TEXT = (
     "mm-launch commands (handled instantly, no LLM):\n"
@@ -28,7 +33,45 @@ HELP_TEXT = (
     "  model launch <profile>  — start a profile (refuses if one is running)\n"
     "  model switch <profile>  — stop the current serve, then start it\n"
     "  model stop              — stop the running serve\n"
+    "  <profile> may be shortened: any unique piece of the name matches\n"
+    "    (e.g. 'model switch flash', 'model switch 27b', 'model switch inkling')\n"
+    "  model aliases           — show your short names\n"
+    "  model alias <s> <prof>  — map short name s to a profile\n"
+    "  model unalias <s>       — remove a short name\n"
 )
+
+
+def load_aliases(path=None):
+    try:
+        data = json.loads((path or ALIAS_FILE).read_text())
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_aliases(mapping, path=None):
+    (path or ALIAS_FILE).write_text(
+        json.dumps(mapping, indent=2, sort_keys=True) + "\n")
+
+
+def resolve_profile(query, names, aliases):
+    """-> (name, None) | (None, error_text). exact > alias > unique substring."""
+    if query in names:
+        return query, None
+    q = (query or "").lower()
+    for short, name in aliases.items():
+        if short.lower() == q and name in names:
+            return name, None
+    hits = [n for n in names if q in n.lower()]
+    if len(hits) == 1:
+        return hits[0], None
+    if len(hits) > 1:
+        return None, (f"ambiguous '{query}': {', '.join(sorted(hits))} — "
+                      "add letters, or shorten it for good: model alias <short> <profile>")
+    close = difflib.get_close_matches(q, [n.lower() for n in names], n=3, cutoff=0.4)
+    alias_hits = [k for k in aliases if q in k.lower()]
+    hint = f" did you mean: {', '.join(close + alias_hits)}?" if (close or alias_hits) else ""
+    return None, f"unknown profile '{query}'.{hint} See: model list"
 
 
 def parse_command(text: str) -> Optional[Tuple[str, Optional[str]]]:
@@ -43,6 +86,10 @@ def parse_command(text: str) -> Optional[Tuple[str, Optional[str]]]:
     verb = parts[1].lower()
     if verb in VERBS_NO_ARG:
         return (verb, None) if len(parts) == 2 else None
+    if verb == "alias":
+        if len(parts) < 4:
+            return ("usage", verb)
+        return ("alias", " ".join(parts[2:]))
     if verb in VERBS_WITH_ARG:
         if len(parts) != 3:
             return ("usage", verb)
@@ -125,7 +172,42 @@ def execute_command(client: "MMClient", action: str, arg: Optional[str]) -> str:
         if err:
             return err
         names = sorted(p["name"] for p in profs)
-        return f"profiles ({len(names)}):\n" + "\n".join(names)
+        out = f"profiles ({len(names)}):\n" + "\n".join(names)
+        al = load_aliases()
+        if al:
+            out += "\naliases: " + ", ".join(
+                f"{k} \u2192 {v}" for k, v in sorted(al.items()))
+        return out
+
+    if action == "aliases":
+        al = load_aliases()
+        if not al:
+            return "no aliases yet — create: model alias <short> <profile>"
+        return "aliases:\n" + "\n".join(f"{k} \u2192 {v}" for k, v in sorted(al.items()))
+
+    if action == "alias":
+        parts = (arg or "").split()
+        if len(parts) != 2:
+            return "usage: model alias <short-name> <profile>"
+        short, query = parts
+        profs, err = client.profiles()
+        if err:
+            return err
+        target, err = resolve_profile(query, [p["name"] for p in profs], load_aliases())
+        if err:
+            return err
+        al = load_aliases()
+        al[short] = target
+        save_aliases(al)
+        return f"alias '{short}' \u2192 {target}"
+
+    if action == "unalias":
+        al = load_aliases()
+        if arg not in al:
+            return f"no alias '{arg}'. See: model aliases"
+        del al[arg]
+        save_aliases(al)
+        return f"unaliased '{arg}'"
 
     if action == "stop":
         r, err = client.stop()
@@ -133,17 +215,15 @@ def execute_command(client: "MMClient", action: str, arg: Optional[str]) -> str:
             return err
         return "stopped" if r.get("status") == "stopped" else "not running"
 
-    # launch / switch
+    # launch / switch — resolve short names BEFORE touching anything
     profs, err = client.profiles()
     if err:
         return err
-    names = [p["name"] for p in profs]
-    if arg not in names:
-        close = difflib.get_close_matches(arg or "", names, n=3)
-        hint = f" did you mean: {', '.join(close)}?" if close else ""
-        return f"unknown profile '{arg}'.{hint} See: model list"
+    target, err = resolve_profile(arg, [p["name"] for p in profs], load_aliases())
+    if err:
+        return err
 
-    prof, _ = client.profile(arg)
+    prof, _ = client.profile(target)
     task = None
     if prof and (prof.get("tasks") or {}):
         task = sorted(prof["tasks"])[0]  # mirrors `mm serve` CLI defaulting
@@ -152,18 +232,18 @@ def execute_command(client: "MMClient", action: str, arg: Optional[str]) -> str:
         st, _ = client.status()
         if st and st.get("running"):
             return (f"already running {st.get('profile')} — "
-                    f"use 'model switch {arg}' to swap it out")
+                    f"use 'model switch {target}' to swap it out")
     if action == "switch":
         client.stop()  # not_running is fine; launch errors surface below
 
-    r, err = client.launch(arg, task)
+    r, err = client.launch(target, task)
     if err:
         return f"launch failed: {err}"
     r = r or {}
     if r.get("status") == "already_running":
-        return f"already running (pid {r.get('pid')}) — use 'model switch {arg}'"
+        return f"already running (pid {r.get('pid')}) — use 'model switch {target}'"
     suffix = f" [task {task}]" if task else ""
-    return (f"{LAUNCHING_PREFIX}{arg}{suffix} (pid {r.get('pid')}); model load takes "
+    return (f"{LAUNCHING_PREFIX}{target}{suffix} (pid {r.get('pid')}); model load takes "
             "minutes. Watch with: model status")
 
 
@@ -184,11 +264,15 @@ def watch_load(status_fn, profile, notify, *, interval=WATCH_INTERVAL_S,
     """
     deadline = monotonic() + timeout
     errors = 0
+    downs = 0
     while True:
         sleep(interval)
         if cancelled and cancelled():
             return "cancelled"
-        payload, err = status_fn()
+        try:
+            payload, err = status_fn()
+        except Exception as e:  # polling must never raise
+            payload, err = None, str(e)
         if err or not isinstance(payload, dict):
             errors += 1
             if errors >= 3:
@@ -198,17 +282,16 @@ def watch_load(status_fn, profile, notify, *, interval=WATCH_INTERVAL_S,
             continue
         errors = 0
         if payload.get("running"):
+            downs = 0
             if payload.get("healthy"):
-                got = payload.get("profile")
-                if got == profile:
-                    notify(f"✅ {profile} loaded — healthy "
-                           f"(pid {payload.get('pid')}, port {payload.get('port')})")
-                    return "loaded"
-                notify(f"⚠️ {profile} superseded — serve is now '{got}'.")
-                return "superseded"
+                notify(f"✅ {payload.get('profile')} loaded — healthy "
+                       f"(pid {payload.get('pid')}, port {payload.get('port')})")
+                return "loaded"
         else:
-            notify(LOAD_MSG_FAILED % profile)
-            return "process_died"
+            downs += 1
+            if downs >= 2:  # momentary blip right after launch is not a death
+                notify(LOAD_MSG_FAILED % profile)
+                return "process_died"
         if monotonic() >= deadline:
             notify(f"⏱ {profile} not healthy after {int(timeout // 60)} min — "
                    "check 'model status' or the Model Manager dashboard.")

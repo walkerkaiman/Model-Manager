@@ -117,7 +117,7 @@ def test_unreachable_api():
 
 def test_launch_unknown_profile_suggests(client):
     _Stub.routes[("GET", "/api/profiles")] = (200, {"profiles": [{"name": "qwen3.8-27b-swift"}]})
-    out = mm_client.execute_command(client, "launch", "qwen3.8-27b")
+    out = mm_client.execute_command(client, "launch", "qw3.8-27b-swift")
     assert "unknown profile" in out and "qwen3.8-27b-swift" in out
 
 
