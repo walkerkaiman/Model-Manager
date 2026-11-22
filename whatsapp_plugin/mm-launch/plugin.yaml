@@ -1,0 +1,6 @@
+name: mm-launch
+version: 1.0.0
+description: "Start/stop Model Manager llama.cpp profiles from WhatsApp with zero LLM calls."
+author: Kaiman Walker
+provides_hooks:
+  - post_gateway_admission
