@@ -80,7 +80,13 @@ class MMClient:
         return self._request("GET", "/api/status")
 
     def profiles(self):
-        return self._request("GET", "/api/profiles")
+        """-> (list-of-profile-dicts, None). Server wraps as {"profiles": [...]}."""
+        payload, err = self._request("GET", "/api/profiles")
+        if err:
+            return None, err
+        if isinstance(payload, dict):
+            payload = payload.get("profiles", [])
+        return payload, None
 
     def profile(self, name):
         return self._request("GET", "/api/profiles/" + urllib.parse.quote(name))

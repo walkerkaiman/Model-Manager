@@ -98,8 +98,8 @@ def test_status_stopped(client):
 
 
 def test_list(client):
-    _Stub.routes[("GET", "/api/profiles")] = (200, [
-        {"name": "b-profile"}, {"name": "a-profile"}])
+    _Stub.routes[("GET", "/api/profiles")] = (200, {"profiles": [
+        {"name": "b-profile"}, {"name": "a-profile"}]})
     out = mm_client.execute_command(client, "list", None)
     assert out.index("a-profile") < out.index("b-profile")
 
@@ -111,13 +111,13 @@ def test_unreachable_api():
 
 
 def test_launch_unknown_profile_suggests(client):
-    _Stub.routes[("GET", "/api/profiles")] = (200, [{"name": "qwen3.8-27b-swift"}])
+    _Stub.routes[("GET", "/api/profiles")] = (200, {"profiles": [{"name": "qwen3.8-27b-swift"}]})
     out = mm_client.execute_command(client, "launch", "qwen3.8-27b")
     assert "unknown profile" in out and "qwen3.8-27b-swift" in out
 
 
 def test_launch_blocked_when_running(client):
-    _Stub.routes[("GET", "/api/profiles")] = (200, [{"name": "inkling-2-mini-iq4nl"}])
+    _Stub.routes[("GET", "/api/profiles")] = (200, {"profiles": [{"name": "inkling-2-mini-iq4nl"}]})
     _Stub.routes[("GET", "/api/profiles/inkling-2-mini-iq4nl")] = (
         200, {"name": "inkling-2-mini-iq4nl", "tasks": {}})
     _Stub.routes[("GET", "/api/status")] = (200, STATUS_RUNNING)
@@ -127,7 +127,7 @@ def test_launch_blocked_when_running(client):
 
 
 def test_switch_stops_then_launches_with_default_task(client):
-    _Stub.routes[("GET", "/api/profiles")] = (200, [{"name": "inkling-2-mini-iq4nl"}])
+    _Stub.routes[("GET", "/api/profiles")] = (200, {"profiles": [{"name": "inkling-2-mini-iq4nl"}]})
     _Stub.routes[("GET", "/api/profiles/inkling-2-mini-iq4nl")] = (
         200, {"name": "inkling-2-mini-iq4nl", "tasks": {"coding": {}, "chat": {}}})
     _Stub.routes[("GET", "/api/status")] = (200, STATUS_RUNNING)
@@ -142,7 +142,7 @@ def test_switch_stops_then_launches_with_default_task(client):
 
 
 def test_launch_http_error_surfaces_detail(client):
-    _Stub.routes[("GET", "/api/profiles")] = (200, [{"name": "p"}])
+    _Stub.routes[("GET", "/api/profiles")] = (200, {"profiles": [{"name": "p"}]})
     _Stub.routes[("GET", "/api/profiles/p")] = (200, {"name": "p", "tasks": {}})
     _Stub.routes[("GET", "/api/status")] = (200, {"running": False})
     _Stub.routes[("POST", "/api/launch")] = (503, {"detail": "engine not installed"})
