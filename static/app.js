@@ -262,7 +262,13 @@ function wireSettingsEditors() {
 // ── fetch helpers ────────────────────────────────────────────────────────────
 async function api(path, opts) {
   var res = await fetch(path, opts);
-  if (!res.ok) throw new Error(path + " → " + res.status);
+  if (!res.ok) {
+    var msg = path + " → " + res.status;
+    // Surface FastAPI's detail (task errors, 409 port-busy refusals) so the
+    // toast says WHY instead of a bare status code.
+    try { var b = await res.json(); if (b && b.detail) msg += ": " + b.detail; } catch (e) {}
+    throw new Error(msg);
+  }
   return res.json();
 }
 
@@ -822,8 +828,27 @@ async function launch() {
       dflash2: !!(p && p.dflash2),
       task: state.selectedProfile ? (state.selectedTask || undefined) : undefined,
     };
-    var res = await apiPost("/api/launch", body);
-    showToast("Launched — PID " + (res.pid || "?"), "success");
+    // A serve is already holding the port: go through the atomic switch
+    // endpoint, which stops the running model FOR REAL (process reaped, port
+    // freed) before launching this one — never two models on one slot.
+    var running = state.status && state.status.running;
+    var path = "/api/launch";
+    if (running) {
+      var cur = state.status.profile || "the running model";
+      if (typeof window.confirm === "function" &&
+          !window.confirm("Stop " + cur + " and launch this profile instead?")) {
+        return;  // finally-block re-enables the button
+      }
+      path = "/api/switch";
+    }
+    var res = await apiPost(path, body);
+    if (res.status === "already_running") {
+      showToast("Already running (PID " + (res.pid || "?") + ")", "error");
+    } else if (running) {
+      showToast("Switched — stopping " + cur + ", launching PID " + (res.pid || "?"), "success");
+    } else {
+      showToast("Launched — PID " + (res.pid || "?"), "success");
+    }
     refreshAll().catch(function () {});
   } catch (e) {
     showToast("Launch failed: " + e.message, "error");

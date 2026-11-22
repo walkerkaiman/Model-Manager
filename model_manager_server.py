@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field
 from model_manager import (
     ModelManager,
     ModelProfile,
+    PortBusyError,
     PROJECT_ROOT,
     DownloadState,
     is_model_cached,
@@ -610,7 +611,40 @@ async def launch(req: LaunchRequest):
         # Task resolution errors (unknown task, task on a no-tasks profile,
         # missing task on a tasks profile) — client error, not a crash.
         raise HTTPException(400, str(e))
+    except PortBusyError as e:
+        # Port held by a live process we can't manage — double-loading would
+        # load two models onto one slot. Refuse loudly (see 2026-11-22).
+        raise HTTPException(409, str(e))
     except FileNotFoundError as e:  # engine not installed yet — actionable, client-side fixable
+        raise HTTPException(503, str(e))
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+
+@app.post("/api/switch")
+async def switch(req: LaunchRequest):
+    """Stop whatever holds the serve port, then launch the target — atomically.
+
+    The stop-first contract lives in ModelManager.switch(): it validates the
+    target BEFORE touching the running server, quiesces the port fully (kill
+    lands, strays swept, port rebindable) and only then launches. Clients get
+    409 if the port somehow stays busy — never two models on one slot.
+    """
+    try:
+        stopped, proc = mm.switch(
+            profile_name=req.profile,
+            model=req.model,
+            extra_params=req.extra_params,
+            dflash2=req.dflash2,
+            task=req.task,
+        )
+        pid = proc.pid if proc else None
+        return {"status": "launched", "pid": pid, "stopped_previous": stopped}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except PortBusyError as e:
+        raise HTTPException(409, str(e))
+    except FileNotFoundError as e:
         raise HTTPException(503, str(e))
     except Exception as e:
         raise HTTPException(500, str(e))

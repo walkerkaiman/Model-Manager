@@ -132,18 +132,30 @@ def test_launch_blocked_when_running(client):
 
 
 def test_switch_stops_then_launches_with_default_task(client):
+    """Switch is ONE atomic /api/switch call now — the old stop()+launch()
+    pair could stack two models on the port when stop() no-op'd (2026-11-22)."""
     _Stub.routes[("GET", "/api/profiles")] = (200, {"profiles": [{"name": "inkling-2-mini-iq4nl"}]})
     _Stub.routes[("GET", "/api/profiles/inkling-2-mini-iq4nl")] = (
         200, {"name": "inkling-2-mini-iq4nl", "tasks": {"coding": {}, "chat": {}}})
     _Stub.routes[("GET", "/api/status")] = (200, STATUS_RUNNING)
-    _Stub.routes[("POST", "/api/stop")] = (200, {"status": "stopped"})
-    _Stub.routes[("POST", "/api/launch")] = (200, {"status": "launched", "pid": 99})
+    _Stub.routes[("POST", "/api/switch")] = (
+        200, {"status": "launched", "pid": 99, "stopped_previous": True})
     out = mm_client.execute_command(client, "switch", "inkling-2-mini-iq4nl")
     posts = [(m, p, b) for m, p, b in _Stub.seen if m == "POST"]
-    assert posts[0][:2] == ("POST", "/api/stop")
-    assert posts[1][:2] == ("POST", "/api/launch")
-    assert posts[1][2] == {"profile": "inkling-2-mini-iq4nl", "task": "chat"}  # first sorted task
+    assert len(posts) == 1, f"expected exactly one switch POST, got {posts}"
+    assert posts[0][:2] == ("POST", "/api/switch")
+    assert posts[0][2] == {"profile": "inkling-2-mini-iq4nl", "task": "chat"}  # first sorted task
     assert "launching inkling-2-mini-iq4nl" in out and "[task chat]" in out
+    assert "stopped previous serve" in out
+
+
+def test_switch_http_409_surfaces(client):
+    """Server refuses to launch onto a busy port — the error must reach WhatsApp."""
+    _Stub.routes[("GET", "/api/profiles")] = (200, {"profiles": [{"name": "p"}]})
+    _Stub.routes[("GET", "/api/profiles/p")] = (200, {"name": "p", "tasks": {}})
+    _Stub.routes[("POST", "/api/switch")] = (409, {"detail": "port still bound"})
+    out = mm_client.execute_command(client, "switch", "p")
+    assert out.startswith("switch failed") and "port still bound" in out
 
 
 def test_launch_http_error_surfaces_detail(client):
@@ -338,15 +350,16 @@ def test_execute_switch_by_alias_before_stop(stub, tmp_path, monkeypatch):
     mm_client.save_aliases({"main": "qwen3.8-27b-swift"}, tmp_path / "aliases.json")
     _Stub.routes[("GET", "/api/profiles")] = (200, {"profiles": [{"name": "qwen3.8-27b-swift"}]})
     _Stub.routes[("GET", "/api/profiles/qwen3.8-27b-swift")] = (200, {"name": "qwen3.8-27b-swift"})
-    _Stub.routes[("POST", "/api/launch")] = (200, {"status": "launched", "pid": 3})
+    _Stub.routes[("POST", "/api/switch")] = (
+        200, {"status": "launched", "pid": 3, "stopped_previous": True})
     _Stub.seen.clear()
     c = mm_client.MMClient(f"http://127.0.0.1:{stub.server_address[1]}")
     reply = mm_client.execute_command(c, "switch", "main")
     assert reply.startswith(mm_client.LAUNCHING_PREFIX) and "qwen3.8-27b-swift" in reply
-    # launch body carries the RESOLVED profile
-    launch_bodies = [b for m, path, b in _Stub.seen
-                     if m == "POST" and path == "/api/launch"]
-    assert launch_bodies and launch_bodies[0]["profile"] == "qwen3.8-27b-swift"
+    # switch body carries the RESOLVED profile
+    switch_bodies = [b for m, path, b in _Stub.seen
+                     if m == "POST" and path == "/api/switch"]
+    assert switch_bodies and switch_bodies[0]["profile"] == "qwen3.8-27b-swift"
 
 
 # ---- log readback (model logs) + failure-push diagnosis attach ----------------

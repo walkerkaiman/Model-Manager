@@ -68,3 +68,29 @@ def _no_external_servers(monkeypatch):
 
     monkeypatch.setattr(ModelManager, "_find_external_llama_server", _none)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_port_probes(monkeypatch):
+    """Keep stop()/launch() port-quiescence hermetic.
+
+    stop() now waits for the serve port to rebind and launch() refuses while
+    it's bound — on a dev box with a live model serving :8080 that machine
+    state would leak into every launch/stop test (same reasoning as the
+    external-server stub above). Port-quiescence tests opt the real probe
+    back in per-instance (see tests/test_stop_quiescence.py).
+    """
+    from model_manager import ModelManager
+
+    if "_orig_port_is_free" not in ModelManager.__dict__:
+        setattr(
+            ModelManager,
+            "_orig_port_is_free",
+            ModelManager.__dict__["_port_is_free"],
+        )
+
+    def _free(self):
+        return True
+
+    monkeypatch.setattr(ModelManager, "_port_is_free", _free)
+    yield

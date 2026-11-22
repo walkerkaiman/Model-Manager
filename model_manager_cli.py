@@ -24,7 +24,7 @@ from typing import List, Optional
 import typer
 import yaml
 
-from model_manager import ModelManager, ModelProfile, PROJECT_ROOT
+from model_manager import ModelManager, ModelProfile, PortBusyError, PROJECT_ROOT
 from llama_params import param_registry
 
 app = typer.Typer(
@@ -215,13 +215,44 @@ def serve(
         print(f"  CUDA: {','.join(cuda_list)}")
 
     # Launch
-    mm.launch(
-        profile_name=profile if profile and not model else None,
-        model=model,
-        extra_params=extra_params,
-        dflash2=dflash2 or bool(getattr(p, "dflash2", False)),
-        task=task,
-    )
+    try:
+        mm.launch(
+            profile_name=profile if profile and not model else None,
+            model=model,
+            extra_params=extra_params,
+            dflash2=dflash2 or bool(getattr(p, "dflash2", False)),
+            task=task,
+        )
+    except PortBusyError as e:
+        # Port held by a live serve we couldn't adopt/stop — launching would
+        # stack a second model onto the same slot (2026-11-22 incident).
+        typer.secho(f"Refusing to launch: {e}", fg="red", err=True)
+        typer.secho("Run 'model_manager stop' first (it now really quiesces "
+                    "the port), or 'switch' to do both atomically.", err=True)
+        raise typer.Exit(1)
+
+
+@app.command()
+def switch(
+    profile: Optional[str] = typer.Argument(None, help="Profile name to switch to"),
+    task: Optional[str] = typer.Option(None, "--task", help="Task lane on the profile"),
+):
+    """Stop the running serve (fully: process reaped, port freed), then launch the target.
+
+    One atomic operation — validates the target BEFORE touching the running
+    server, so a bad profile/task never leaves the port down, and can never
+    end up with two models loading on the same slot.
+    """
+    mm = get_mm()
+    try:
+        stopped, proc = mm.switch(profile_name=profile, task=task)
+    except (ValueError, PortBusyError, FileNotFoundError) as e:
+        typer.secho(f"Switch failed: {e}", fg="red", err=True)
+        raise typer.Exit(1)
+    if proc is None:
+        print("Foreground switch: this process became the server.")
+    else:
+        print(f"Switched ({'stopped previous serve' if stopped else 'nothing was running'}) — PID {proc.pid}")
 
 
 @app.command()

@@ -656,6 +656,21 @@ STATE_FILE = PROJECT_ROOT / ".llama-server-state.json"
 LOG_FILE = PROJECT_ROOT / ".llama-server.log"
 LOG_DIR = PROJECT_ROOT / "logs"  # per-launch rotated logs (newest 30 kept)
 
+# stop() quiescence budget. The 2026-11-22 double-load incident: a switch's
+# stop() saw a missing PID file, reported "nothing running", and the switch
+# launched a SECOND server onto the port the first one still held. stop() must
+# therefore actually reap the process and wait for the port to rebind cleanly.
+STOP_GRACE_S = 5.0       # SIGTERM window before escalating to SIGKILL
+STOP_KILL_WAIT_S = 10.0  # wait after SIGKILL (kernel teardown of a 20 GiB serve)
+STRAY_SWEEP_S = 10.0     # cap for killing surviving serve processes on the port
+PORT_FREE_WAIT_S = 10.0  # wait for the port to stop accepting connections
+
+
+class PortBusyError(RuntimeError):
+    """The serve port is held by a live process — launching would stack a
+    second server onto it (the double-load failure mode). Raised by
+    launch(); the API maps it to 409 so no caller can race past it."""
+
 
 def rotate_launch_log(log_file, log_dir, profile_name: str, keep: int = 30) -> Optional[Path]:
     """Archive the previous launch's log before a fresh launch truncates it.
@@ -1876,6 +1891,70 @@ class ModelManager:
             except Exception:
                 return False
 
+    # -- Port quiescence primitives (stop/launch race guard) -------------------
+
+    def _port_is_free(self) -> bool:
+        """True when nothing is listening on host:port (bind probe).
+
+        SO_REUSEADDR only relaxes TIME_WAIT — an active listener on the same
+        port (wildcard or same address) still fails the bind with EADDRINUSE,
+        so a successful bind proves the slot is genuinely free.
+        """
+        import socket
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind((self.host, self.port))
+                return True
+            except OSError:
+                return False
+
+    def _wait_port_free(self, timeout: float) -> bool:
+        """Poll _port_is_free() until it holds or the budget runs out."""
+        deadline = time.monotonic() + timeout
+        while True:
+            if self._port_is_free():
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.25)
+
+    def _pid_alive(self, pid: int) -> bool:
+        """signal-0 liveness that treats a ZOMBIE as dead.
+
+        A killed-but-unreaped child answers signal-0 successfully forever
+        (only its parent's wait() reaps it), which would wedge stop()'s
+        reap-wait on a process that is functionally gone — it holds no port
+        and no VRAM. /proc state 'Z' is the honest no.
+        """
+        try:
+            os.kill(pid, 0)
+        except (ProcessLookupError, PermissionError):
+            return False
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                # comm may contain spaces/parens: state is the field after
+                # the LAST ')'.
+                state = f.read().rsplit(")", 1)[1].split()[0]
+        except (OSError, IndexError):
+            return False
+        return state != "Z"
+
+    def _wait_pid_gone(self, pid: int, timeout: float) -> bool:
+        """Poll until the process dies (or is reaped) or the budget runs out.
+
+        Fixes the old behaviour of returning from stop() the instant a signal
+        was SENT: the switch then launched a new serve while the dying one was
+        still holding its VRAM and (until close()) the port.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            if not self._pid_alive(pid):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.25)
+
     def launch(
         self,
         profile_name: Optional[str] = None,
@@ -1991,6 +2070,10 @@ class ModelManager:
 
         if not background:
             # Foreground — run directly
+            if not self._port_is_free():
+                raise PortBusyError(
+                    f"port {self.port} is already held by a live process — "
+                    "refusing to stack a second server onto it")
             os.execvpe(cmd[0], cmd, env)
             return None  # not reached
 
@@ -1999,6 +2082,13 @@ class ModelManager:
 
     def _spawn(self, profile: "ModelProfile", task: Optional[str], cmd: list[str], env: dict[str, str]):
         """Spawn the launch command in its own session (killpg-safe stop) and record PID + state snapshot."""
+        # Last gate before the port is touched: adoption already ran in
+        # launch(), so a bound port here means the holder is invisible to us
+        # (exotic cmdline, stop that raced). Never double-load — refuse loudly.
+        if not self._port_is_free():
+            raise PortBusyError(
+                f"port {self.port} is still bound by a live process — "
+                "refusing to launch a second server onto it")
         archived = rotate_launch_log(self.log_file, self.log_dir, profile.name)
         if archived:
             print(f"  Previous launch log archived: {archived}")
@@ -2088,24 +2178,43 @@ class ModelManager:
                 "lines": data.decode("utf-8", "replace").splitlines()[-lines:]}
 
     def stop(self, force: bool = False) -> bool:
-        """Stop the running llama serve instance.
+        """Stop the running serve and guarantee the port goes quiet.
 
-        Args:
-            force: If True, send SIGKILL immediately. Otherwise try SIGTERM first.
+        Double-load incident (2026-11-22): `model switch` POSTed /api/stop,
+        stop() saw a missing PID file, reported "nothing running", and the
+        switch launched a second server onto the port the still-live first
+        server held. stop() is now a real quiesce:
+
+        1. adopt an out-of-band server first — stop must kill whatever holds
+           our port, not only what our PID file happens to name;
+        2. wait for the process to actually die (SIGTERM grace → SIGKILL →
+           reap-wait), instead of returning the instant a signal was sent;
+        3. sweep surviving serve processes on the port (strata's native
+           engine / vision children, or a previously double-loaded instance);
+        4. return only once the port can be bound again.
 
         Returns:
             True if a process was stopped, False if nothing was running.
         """
-        pid = self._read_pid()
-        if pid is None:
-            print("No running instance found (PID file missing).")
-            return False
+        self._adopt_external_if_present()
 
-        if not self.is_running():
-            print(f"Process {pid} not running. Cleaning up PID file.")
-            self._clear_pid()
-            self._clear_state()
-            return False
+        pid = self._read_pid()
+        if pid is None or not self.is_running():
+            if pid is not None:
+                print(f"Process {pid} not running. Cleaning up PID file.")
+            else:
+                print("No running instance found (PID file missing).")
+            # A dead/absent PID file does NOT prove the port is free: a live
+            # serve whose PID file was lost (or an adoption that couldn't
+            # name its model) is exactly the double-load setup. Sweep it here
+            # so a switch's stop() takes it down before the next launch.
+            stray = self._find_external_llama_server()
+            if stray is None:
+                self._clear_pid()
+                self._clear_state()
+                return False
+            print(f"  Sweeping live serve not in PID file (PID: {stray})")
+            pid = stray
 
         # Read the engine BEFORE clearing state: strata launches a run script whose
         # python-serve child only dies with us if we signal the whole process group
@@ -2128,25 +2237,80 @@ class ModelManager:
         if force:
             _kill(signal.SIGKILL, pid)
             print(f"Sent SIGKILL to PID {pid}")
+            if not self._wait_pid_gone(pid, STOP_KILL_WAIT_S):
+                print(f"  warning: PID {pid} still alive {STOP_KILL_WAIT_S}s after SIGKILL")
         else:
             _kill(signal.SIGTERM, pid)
             print(f"Sent SIGTERM to PID {pid}")
-            # Wait a bit for graceful shutdown
-            for _ in range(10):
-                time.sleep(0.5)
-                try:
-                    os.kill(pid, 0)
-                except (ProcessLookupError, PermissionError):
-                    break
-            else:
-                # Still running — force kill
+            if not self._wait_pid_gone(pid, STOP_GRACE_S):
+                # Still running — force kill, then WAIT for the kill to land.
                 _kill(signal.SIGKILL, pid)
                 print(f"Process {pid} did not exit, sent SIGKILL")
+                if not self._wait_pid_gone(pid, STOP_KILL_WAIT_S):
+                    print(f"  warning: PID {pid} still alive {STOP_KILL_WAIT_S}s after SIGKILL")
+
+        # Surviving serve processes on our port: group children that escaped
+        # the signal, engine helpers, or a second instance from an earlier
+        # double-launch. Kill each whole group; cap the loop so a process we
+        # can't reap can't wedge stop() forever.
+        sweep_deadline = time.monotonic() + STRAY_SWEEP_S
+        while True:
+            stray = self._find_external_llama_server()
+            if stray is None:
+                break
+            print(f"  Sweeping surviving serve process (PID: {stray})")
+            try:
+                os.killpg(os.getpgid(stray), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                try:
+                    os.kill(stray, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if not self._wait_pid_gone(stray, 2.0) or time.monotonic() >= sweep_deadline:
+                break
+
+        # Quiescence contract: only call it stopped when the launch port is
+        # actually free — a switch's next launch depends on this.
+        if not self._wait_port_free(PORT_FREE_WAIT_S):
+            print(f"  warning: port {self.port} still bound after stop; "
+                  "launch() will refuse until it frees")
 
         self._clear_pid()
         self._clear_state()
         print("Stopped.")
         return True
+
+    def switch(
+        self,
+        profile_name: Optional[str] = None,
+        model: Optional[str] = None,
+        extra_params: Optional[dict[str, Any]] = None,
+        dflash2: bool = False,
+        task: Optional[str] = None,
+    ) -> tuple[bool, Optional[subprocess.Popen]]:
+        """Atomically stop whatever holds the port, then launch the target.
+
+        Same stop-first guarantee as restart(), for a DIFFERENT profile. The
+        profile/task pair is validated BEFORE the running server is touched,
+        so a bad task never leaves the port down. stop() has the quiesce
+        contract, and launch() re-checks the port, so a switch can never end
+        up with two models loading onto the same slot.
+
+        Returns (stopped_previous, proc).
+        """
+        if not profile_name and not model:
+            raise ValueError("Either profile_name or model must be specified")
+        if profile_name:
+            self.load_profile(profile_name).task_params(task)  # raises ValueError early
+        stopped = self.stop()
+        proc = self.launch(
+            profile_name=profile_name,
+            model=model,
+            extra_params=extra_params,
+            dflash2=dflash2,
+            task=task,
+        )
+        return stopped, proc
 
     def restart(
         self,

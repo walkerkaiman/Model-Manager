@@ -31,7 +31,7 @@ HELP_TEXT = (
     "  model status            — what is running now\n"
     "  model list              — all profile names\n"
     "  model launch <profile>  — start a profile (refuses if one is running)\n"
-    "  model switch <profile>  — stop the current serve, then start it\n"
+    "  model switch <profile>  — stop the current serve (fully), then start it\n"
     "  model stop              — stop the running serve\n"
     "  model logs [n]          — tail the current serve log (default 60 lines)\n"
     "  <profile> may be shortened: any unique piece of the name matches\n"
@@ -152,6 +152,15 @@ class MMClient:
             body["task"] = task
         return self._request("POST", "/api/launch", body)
 
+    def switch(self, profile, task=None):
+        """Atomic stop-then-launch server-side. Never stacks two servers on
+        the port: stop() quiesces fully and launch() refuses on a busy port
+        (409) — the 2026-11-22 double-load can't happen through this call."""
+        body = {"profile": profile}
+        if task:
+            body["task"] = task
+        return self._request("POST", "/api/switch", body)
+
     def stop(self):
         return self._request("POST", "/api/stop")
 
@@ -259,7 +268,20 @@ def execute_command(client: "MMClient", action: str, arg: Optional[str]) -> str:
             return (f"already running {st.get('profile')} — "
                     f"use 'model switch {target}' to swap it out")
     if action == "switch":
-        client.stop()  # not_running is fine; launch errors surface below
+        # One atomic server-side call: it validates the target, stops the
+        # current serve for real (process reaped + port freed), then launches.
+        # The old stop()+launch() pair could stack two models on one port
+        # when stop() found no PID file while a serve was still live.
+        r, err = client.switch(target, task)
+        if err:
+            return f"switch failed: {err}"
+        r = r or {}
+        if r.get("status") == "already_running":
+            return f"already running (pid {r.get('pid')}) — could not stop it"
+        suffix = f" [task {task}]" if task else ""
+        prev = " (stopped previous serve)" if r.get("stopped_previous") else ""
+        return (f"{LAUNCHING_PREFIX}{target}{suffix}{prev} (pid {r.get('pid')}); model load takes "
+                "minutes. Watch with: model status")
 
     r, err = client.launch(target, task)
     if err:
