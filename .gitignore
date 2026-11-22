@@ -23,3 +23,6 @@ node_modules/
 # Backups / runtime state
 *.bak*
 .llama-server-state.json
+
+# rotated per-launch serve logs
+logs/

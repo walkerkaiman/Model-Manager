@@ -33,6 +33,7 @@ HELP_TEXT = (
     "  model launch <profile>  — start a profile (refuses if one is running)\n"
     "  model switch <profile>  — stop the current serve, then start it\n"
     "  model stop              — stop the running serve\n"
+    "  model logs [n]          — tail the current serve log (default 60 lines)\n"
     "  <profile> may be shortened: any unique piece of the name matches\n"
     "    (e.g. 'model switch flash', 'model switch 27b', 'model switch inkling')\n"
     "  model aliases           — show your short names\n"
@@ -84,6 +85,12 @@ def parse_command(text: str) -> Optional[Tuple[str, Optional[str]]]:
     if len(parts) < 2 or parts[0].lower() != COMMAND_PREFIX:
         return None
     verb = parts[1].lower()
+    if verb == "logs":  # optional single arg = line count
+        if len(parts) == 2:
+            return ("logs", None)
+        if len(parts) == 3:
+            return ("logs", parts[2])
+        return None
     if verb in VERBS_NO_ARG:
         return (verb, None) if len(parts) == 2 else None
     if verb == "alias":
@@ -147,6 +154,9 @@ class MMClient:
 
     def stop(self):
         return self._request("POST", "/api/stop")
+
+    def logs(self, lines: int = 60):
+        return self._request("GET", f"/api/logs?lines={int(lines)}")
 
 
 def execute_command(client: "MMClient", action: str, arg: Optional[str]) -> str:
@@ -215,6 +225,21 @@ def execute_command(client: "MMClient", action: str, arg: Optional[str]) -> str:
             return err
         return "stopped" if r.get("status") == "stopped" else "not running"
 
+    if action == "logs":
+        n = int(arg) if (arg and arg.isdigit()) else 60
+        n = max(1, min(n, 500))
+        payload, err = client.logs(n)
+        if err or not isinstance(payload, dict):
+            return err or "log read failed"
+        if not payload.get("exists"):
+            return f"no serve log yet at {payload.get('path')}"
+        tail = payload.get("lines") or []
+        text = (f"log {payload.get('path')} — last {len(tail)} lines:\n"
+                + "\n".join(tail))
+        if len(text) > 1800:  # keep WhatsApp messages sane; the END is what matters
+            text = "…(older lines cut)…\n" + text[-1770:]
+        return text
+
     # launch / switch — resolve short names BEFORE touching anything
     profs, err = client.profiles()
     if err:
@@ -255,13 +280,27 @@ WATCH_TIMEOUT_S = 900.0
 
 def watch_load(status_fn, profile, notify, *, interval=WATCH_INTERVAL_S,
                timeout=WATCH_TIMEOUT_S, sleep=time.sleep,
-               monotonic=time.monotonic, cancelled=None):
+               monotonic=time.monotonic, cancelled=None, log_fn=None):
     """Poll status_fn()->(payload, err) until the launched profile resolves.
 
     Calls notify(text) exactly once on a terminal outcome. Returns the
     outcome string: loaded | process_died | superseded | timeout |
     api_unreachable | cancelled. Never raises from polling itself.
+
+    log_fn (optional) -> list[str]: on FAILURE outcomes its lines are appended
+    to the push, so a died/timeout message already carries the crash trace.
     """
+    def _fail(base):
+        if log_fn is None:
+            return base
+        try:
+            tail = list(log_fn() or [])
+        except Exception:
+            tail = []  # diagnosis attach must never break the push
+        if not tail:
+            return base
+        return base + "\ndetails (log tail):\n" + "\n".join(tail[-15:])
+
     deadline = monotonic() + timeout
     errors = 0
     downs = 0
@@ -276,8 +315,8 @@ def watch_load(status_fn, profile, notify, *, interval=WATCH_INTERVAL_S,
         if err or not isinstance(payload, dict):
             errors += 1
             if errors >= 3:
-                notify(f"❌ {profile}: Model Manager API unreachable — "
-                       "load status unknown. Check the model-manager service.")
+                notify(_fail(f"❌ {profile}: Model Manager API unreachable — "
+                             "load status unknown. Check the model-manager service."))
                 return "api_unreachable"
             continue
         errors = 0
@@ -290,9 +329,9 @@ def watch_load(status_fn, profile, notify, *, interval=WATCH_INTERVAL_S,
         else:
             downs += 1
             if downs >= 2:  # momentary blip right after launch is not a death
-                notify(LOAD_MSG_FAILED % profile)
+                notify(_fail(LOAD_MSG_FAILED % profile))
                 return "process_died"
         if monotonic() >= deadline:
-            notify(f"⏱ {profile} not healthy after {int(timeout // 60)} min — "
-                   "check 'model status' or the Model Manager dashboard.")
+            notify(_fail(f"⏱ {profile} not healthy after {int(timeout // 60)} min — "
+                         "check 'model status' or the Model Manager dashboard."))
             return "timeout"

@@ -636,6 +636,28 @@ async def stop(force: bool = False):
     return {"status": "stopped" if result else "not_running"}
 
 
+@app.get("/api/logs")
+def get_logs(lines: int = 60):
+    """Tail of the CURRENT launch log — what to read when a load dies."""
+    return mm.tail_log(max(1, min(lines, 500)))
+
+
+@app.get("/api/logs/history")
+def get_logs_history():
+    """Rotated per-launch logs (newest first)."""
+    return {"logs": mm.list_log_history()}
+
+
+@app.get("/api/logs/history/{name}")
+def get_logs_history_tail(name: str, lines: int = 200):
+    try:
+        return mm.tail_log_history(name, max(1, min(lines, 2000)))
+    except ValueError:
+        raise HTTPException(400, "invalid log name")
+    except FileNotFoundError:
+        raise HTTPException(404, "no such log")
+
+
 @app.get("/api/params-static")
 async def get_params_static():
     """Return the static params JSON for the frontend."""

@@ -654,6 +654,36 @@ GLOBAL_CONFIG_PATH = CONFIG_DIR / "model_manager.yaml"
 PID_FILE = PROJECT_ROOT / ".llama-server-pid"
 STATE_FILE = PROJECT_ROOT / ".llama-server-state.json"
 LOG_FILE = PROJECT_ROOT / ".llama-server.log"
+LOG_DIR = PROJECT_ROOT / "logs"  # per-launch rotated logs (newest 30 kept)
+
+
+def rotate_launch_log(log_file, log_dir, profile_name: str, keep: int = 30) -> Optional[Path]:
+    """Archive the previous launch's log before a fresh launch truncates it.
+
+    The 2026-11-21 inkling cutover death trace was lost because every launch
+    re-opened the single .llama-server.log in 'w' mode. Rotations land in
+    log_dir as launch-<UTC stamp>-<profile>.log, pruned to the newest `keep`.
+    Returns the archived path, or None when there was nothing to archive.
+    """
+    log_file, log_dir = Path(log_file), Path(log_dir)
+    try:
+        if not log_file.exists() or log_file.stat().st_size == 0:
+            return None
+    except OSError:
+        return None
+    log_dir.mkdir(parents=True, exist_ok=True)
+    safe = "".join(c if c.isalnum() or c in "-._" else "-" for c in str(profile_name))
+    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+    micro = time.time_ns() % 1_000_000_000 // 1000
+    dest = log_dir / f"launch-{stamp}-{micro:06d}-{safe}.log"
+    log_file.replace(dest)
+    rotated = sorted(log_dir.glob("launch-*.log"))  # name sorts by UTC stamp
+    for old in rotated[:-keep] if keep > 0 else rotated:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return dest
 
 
 # -- Default config -----------------------------------------------------------
@@ -1080,6 +1110,7 @@ class ModelManager:
         self.pid_file = PID_FILE
         self.state_file = STATE_FILE
         self.log_file = LOG_FILE
+        self.log_dir = LOG_DIR
 
         # Load global config
         self._config = self._load_global_config()
@@ -1968,6 +1999,9 @@ class ModelManager:
 
     def _spawn(self, profile: "ModelProfile", task: Optional[str], cmd: list[str], env: dict[str, str]):
         """Spawn the launch command in its own session (killpg-safe stop) and record PID + state snapshot."""
+        archived = rotate_launch_log(self.log_file, self.log_dir, profile.name)
+        if archived:
+            print(f"  Previous launch log archived: {archived}")
         log_f = open(self.log_file, "w", encoding="utf-8")
         proc = subprocess.Popen(
             cmd,
@@ -1999,6 +2033,59 @@ class ModelManager:
             print(f"  CUDA:  {','.join(profile.cuda_devices)}")
         print(f"  Log:   {self.log_file}")
         return proc
+
+    # -- launch-log readback (model logs / /api/logs) --------------------------
+
+    _LOG_TAIL_WINDOW = 262_144  # bytes scanned from the end; logs can be MBs
+
+    def tail_log(self, lines: int = 60) -> dict:
+        """Tail the CURRENT launch log (the live serve's stdout/stderr)."""
+        log_file = Path(self.log_file)
+        path = str(log_file)
+        try:
+            size = log_file.stat().st_size
+            with open(log_file, "rb") as f:
+                if size > self._LOG_TAIL_WINDOW:
+                    f.seek(size - self._LOG_TAIL_WINDOW)
+                data = f.read()
+        except OSError:
+            return {"path": path, "exists": False, "lines": []}
+        return {"path": path, "exists": True,
+                "lines": data.decode("utf-8", "replace").splitlines()[-lines:]}
+
+    def list_log_history(self) -> list[dict]:
+        """Rotated per-launch logs, newest first."""
+        out = []
+        try:
+            files = list(Path(self.log_dir).glob("launch-*.log"))
+        except OSError:
+            return out
+        for f in files:
+            try:
+                st = f.stat()
+            except OSError:
+                continue
+            out.append({"name": f.name, "size": st.st_size,
+                        "modified": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(st.st_mtime))})
+        return sorted(out, key=lambda e: e["name"], reverse=True)
+
+    def tail_log_history(self, name: str, lines: int = 200) -> dict:
+        """Tail one rotated log by name (no path separators allowed)."""
+        if name != Path(name).name:
+            raise ValueError("invalid log name")
+        f = Path(self.log_dir) / name
+        try:
+            size = f.stat().st_size
+            with open(f, "rb") as fh:
+                if size > self._LOG_TAIL_WINDOW:
+                    fh.seek(size - self._LOG_TAIL_WINDOW)
+                data = fh.read()
+        except FileNotFoundError:
+            raise
+        except OSError:
+            raise FileNotFoundError(name)
+        return {"name": name, "size": size,
+                "lines": data.decode("utf-8", "replace").splitlines()[-lines:]}
 
     def stop(self, force: bool = False) -> bool:
         """Stop the running llama serve instance.

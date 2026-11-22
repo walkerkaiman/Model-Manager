@@ -347,3 +347,53 @@ def test_execute_switch_by_alias_before_stop(stub, tmp_path, monkeypatch):
     launch_bodies = [b for m, path, b in _Stub.seen
                      if m == "POST" and path == "/api/launch"]
     assert launch_bodies and launch_bodies[0]["profile"] == "qwen3.8-27b-swift"
+
+
+# ---- log readback (model logs) + failure-push diagnosis attach ----------------
+
+def test_parse_logs():
+    assert mm_client.parse_command("model logs") == ("logs", None)
+    assert mm_client.parse_command("model logs 40") == ("logs", "40")
+    assert mm_client.parse_command("model logs a b") is None
+
+
+def test_logs_command_returns_tail(client):
+    _Stub.routes[("GET", "/api/logs?lines=40")] = (
+        200, {"exists": True, "path": "/x/cur.log", "lines": ["a", "b"]})
+    out = mm_client.execute_command(client, "logs", "40")
+    assert "a" in out and "b" in out and "/x/cur.log" in out
+
+
+def test_logs_command_no_log_yet(client):
+    _Stub.routes[("GET", "/api/logs?lines=60")] = (
+        200, {"exists": False, "path": "/x/cur.log", "lines": []})
+    out = mm_client.execute_command(client, "logs", None)
+    assert "no serve log" in out
+
+
+def test_logs_command_caps_long_tails(client):
+    lines = [f"l{i}" for i in range(500)]
+    _Stub.routes[("GET", "/api/logs?lines=60")] = (
+        200, {"exists": True, "path": "/x/cur.log", "lines": lines})
+    out = mm_client.execute_command(client, "logs", None)
+    assert len(out) < 2000 and out.rstrip().endswith("l499")
+
+
+def test_watch_load_failure_attaches_log_tail():
+    notes = []
+    seq = _seq([({"running": False, "healthy": False, "profile": "x"}, None)] * 2)
+    outcome = mm_client.watch_load(seq, "x", notes.append, interval=0, timeout=100,
+        sleep=lambda s: None, monotonic=_clock(step=0.0),
+        log_fn=lambda: ["CUDA out of memory", "abort"])
+    assert outcome == "process_died"
+    assert "CUDA out of memory" in notes[0] and "abort" in notes[0]
+
+
+def test_watch_load_failure_survives_broken_log_fn():
+    notes = []
+    seq = _seq([({"running": False}, None)] * 2)
+    def boom():
+        raise RuntimeError("no api")
+    outcome = mm_client.watch_load(seq, "x", notes.append, interval=0, timeout=100,
+        sleep=lambda s: None, monotonic=_clock(step=0.0), log_fn=boom)
+    assert outcome == "process_died" and notes
