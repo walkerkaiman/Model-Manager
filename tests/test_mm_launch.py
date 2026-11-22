@@ -63,6 +63,11 @@ class _Stub(BaseHTTPRequestHandler):
         pass
 
 
+@pytest.fixture(autouse=True)
+def _isolate_alias_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(mm_client, "ALIAS_FILE", tmp_path / "aliases.json")
+
+
 @pytest.fixture
 def stub():
     _Stub.routes = {}
@@ -190,21 +195,32 @@ def test_watch_load_success():
 
 def test_watch_load_process_dies():
     notes = []
-    seq = _seq([({"running": True, "healthy": False, "profile": "x"}, None),
-                ({"running": False, "healthy": False, "profile": "x"}, None)])
+    seq = _seq([({"running": False, "healthy": False, "profile": "x"}, None)] * 2)
     outcome = mm_client.watch_load(seq, "x", notes.append, interval=0, timeout=100,
                             sleep=lambda s: None, monotonic=_clock(step=0.0))
     assert outcome == "process_died"
     assert notes == [mm_client.LOAD_MSG_FAILED % "x"]
 
 
-def test_watch_load_superseded():
+def test_watch_load_healthy_any_profile_is_success():
+    """Label may be an alias/query; success keys on running+healthy and names
+    the REAL profile from the payload."""
     notes = []
-    seq = _seq([({"running": True, "healthy": True, "profile": "other"}, None)])
+    seq = _seq([({"running": True, "healthy": True, "profile": "other", "pid": 7, "port": 8080}, None)])
+    outcome = mm_client.watch_load(seq, "shortlabel", notes.append, interval=0,
+                            timeout=100, sleep=lambda s: None, monotonic=_clock(step=0.0))
+    assert outcome == "loaded"
+    assert "other" in notes[0] and "shortlabel" not in notes[0]
+
+
+def test_watch_load_needs_two_not_running_samples():
+    """A momentary running=false blip right after launch must not alert."""
+    notes = []
+    seq = _seq([({"running": False}, None),
+                ({"running": True, "healthy": True, "profile": "x", "pid": 1, "port": 8080}, None)])
     outcome = mm_client.watch_load(seq, "x", notes.append, interval=0, timeout=100,
                             sleep=lambda s: None, monotonic=_clock(step=0.0))
-    assert outcome == "superseded"
-    assert "other" in notes[0]
+    assert outcome == "loaded" and notes[0].startswith("✅")
 
 
 def test_watch_load_timeout():
@@ -254,3 +270,80 @@ def test_launch_reply_uses_launching_prefix(stub):
     c = mm_client.MMClient(f"http://127.0.0.1:{stub.server_address[1]}")
     reply = mm_client.execute_command(c, "launch", "p")
     assert reply.startswith(mm_client.LAUNCHING_PREFIX)
+
+
+# ---- Task 8: short names — aliases + substring resolution ----
+
+def test_parse_alias_verbs():
+    assert mm_client.parse_command("model aliases") == ("aliases", None)
+    assert mm_client.parse_command("model alias main qwen3.8-27b-swift") == (
+        "alias", "main qwen3.8-27b-swift")
+    assert mm_client.parse_command("model unalias main") == ("unalias", "main")
+    assert mm_client.parse_command("model alias") == ("usage", "alias")
+
+
+def test_resolve_exact_beats_all():
+    names = ["qwen3.8-27b-swift", "qwen3-vl-8b"]
+    got, err = mm_client.resolve_profile("qwen3-vl-8b", names, {})
+    assert (got, err) == ("qwen3-vl-8b", None)
+
+
+def test_resolve_alias():
+    names = ["qwen3.8-flash-next-strata-iq3s"]
+    got, err = mm_client.resolve_profile("main", names, {"main": names[0]})
+    assert (got, err) == (names[0], None)
+
+
+def test_resolve_unique_substring_case_insensitive():
+    names = ["inkling-2-mini-q4kxl", "ornith-1.5-35b-a3b", "qwen3.8-27b-swift"]
+    for q, want in [("inkling", names[0]), ("ORNITH", names[1]), ("27b", names[2])]:
+        got, err = mm_client.resolve_profile(q, names, {})
+        assert (got, err) == (want, None)
+
+
+def test_resolve_ambiguous_lists_candidates():
+    names = ["qwen3-vl-8b", "qwen3.8-27b-swift", "qwen3.8-flash-next-strata-iq3s"]
+    got, err = mm_client.resolve_profile("qwen", names, {})
+    assert got is None and "ambiguous" in err
+    assert all(n in err for n in names)
+
+
+def test_resolve_unknown_with_did_you_mean():
+    names = ["qwen3.8-27b-swift"]
+    got, err = mm_client.resolve_profile("qwen2.8", names, {"main": names[0]})
+    assert got is None and "unknown" in err and "qwen3.8-27b-swift" in err
+
+
+def test_alias_roundtrip_on_disk(tmp_path):
+    f = tmp_path / "aliases.json"
+    assert mm_client.load_aliases(f) == {}
+    mm_client.save_aliases({"main": "qwen3.8-27b-swift"}, f)
+    assert mm_client.load_aliases(f) == {"main": "qwen3.8-27b-swift"}
+
+
+def test_execute_alias_and_aliases_and_unalias(stub, tmp_path, monkeypatch):
+    monkeypatch.setattr(mm_client, "ALIAS_FILE", tmp_path / "aliases.json")
+    _Stub.routes[("GET", "/api/profiles")] = (200, {"profiles": [{"name": "qwen3.8-27b-swift"}]})
+    c = mm_client.MMClient(f"http://127.0.0.1:{stub.server_address[1]}")
+    r = mm_client.execute_command(c, "alias", "main qwen3.8-27b")
+    assert "main" in r and "qwen3.8-27b-swift" in r  # profile matched by substring
+    assert mm_client.execute_command(c, "aliases", None).count("\u2192") == 1
+    assert mm_client.execute_command(c, "unalias", "main") == "unaliased 'main'"
+    assert mm_client.load_aliases(tmp_path / "aliases.json") == {}
+
+
+def test_execute_switch_by_alias_before_stop(stub, tmp_path, monkeypatch):
+    """switch resolves the alias BEFORE touching the running serve."""
+    monkeypatch.setattr(mm_client, "ALIAS_FILE", tmp_path / "aliases.json")
+    mm_client.save_aliases({"main": "qwen3.8-27b-swift"}, tmp_path / "aliases.json")
+    _Stub.routes[("GET", "/api/profiles")] = (200, {"profiles": [{"name": "qwen3.8-27b-swift"}]})
+    _Stub.routes[("GET", "/api/profiles/qwen3.8-27b-swift")] = (200, {"name": "qwen3.8-27b-swift"})
+    _Stub.routes[("POST", "/api/launch")] = (200, {"status": "launched", "pid": 3})
+    _Stub.seen.clear()
+    c = mm_client.MMClient(f"http://127.0.0.1:{stub.server_address[1]}")
+    reply = mm_client.execute_command(c, "switch", "main")
+    assert reply.startswith(mm_client.LAUNCHING_PREFIX) and "qwen3.8-27b-swift" in reply
+    # launch body carries the RESOLVED profile
+    launch_bodies = [b for m, path, b in _Stub.seen
+                     if m == "POST" and path == "/api/launch"]
+    assert launch_bodies and launch_bodies[0]["profile"] == "qwen3.8-27b-swift"
