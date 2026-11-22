@@ -157,3 +157,89 @@ def test_stop(client):
 
 def test_help_is_static_text():
     assert "model switch <profile>" in mm_client.execute_command(None, "help", None)
+
+
+# ---- Task 7: watch_load — proactive load outcome notification ----
+
+def _seq(payloads):
+    """status_fn replaying a scripted sequence of (payload, err) tuples."""
+    it = iter(payloads)
+    return lambda: next(it)
+
+
+def _clock(step=5.0):
+    """fake monotonic() advancing `step` seconds per call."""
+    t = [0.0]
+
+    def f():
+        t[0] += step
+        return t[0]
+    return f
+
+
+def test_watch_load_success():
+    notes = []
+    ok = {"running": True, "healthy": False, "profile": "x", "pid": 1, "port": 8080}
+    good = {"running": True, "healthy": True, "profile": "x", "pid": 1, "port": 8080}
+    outcome = mm.watch_load(_seq([(ok, None), (good, None)]), "x", notes.append,
+                            interval=0, timeout=100, sleep=lambda s: None,
+                            monotonic=_clock(step=0.0))
+    assert outcome == "loaded"
+    assert len(notes) == 1 and notes[0].startswith("✅") and "x" in notes[0]
+
+
+def test_watch_load_process_dies():
+    notes = []
+    seq = _seq([({"running": True, "healthy": False, "profile": "x"}, None),
+                ({"running": False, "healthy": False, "profile": "x"}, None)])
+    outcome = mm.watch_load(seq, "x", notes.append, interval=0, timeout=100,
+                            sleep=lambda s: None, monotonic=_clock(step=0.0))
+    assert outcome == "process_died"
+    assert notes == [mm.LOAD_MSG_FAILED % "x"]
+
+
+def test_watch_load_superseded():
+    notes = []
+    seq = _seq([({"running": True, "healthy": True, "profile": "other"}, None)])
+    outcome = mm.watch_load(seq, "x", notes.append, interval=0, timeout=100,
+                            sleep=lambda s: None, monotonic=_clock(step=0.0))
+    assert outcome == "superseded"
+    assert "other" in notes[0]
+
+
+def test_watch_load_timeout():
+    notes = []
+    seq = _seq([({"running": True, "healthy": False, "profile": "x"}, None)] * 99)
+    outcome = mm.watch_load(seq, "x", notes.append, interval=5, timeout=20,
+                            sleep=lambda s: None, monotonic=_clock(step=5.0))
+    assert outcome == "timeout"
+    assert "not healthy" in notes[0]
+
+
+def test_watch_load_api_unreachable_after_3_errors():
+    notes = []
+    seq = _seq([(None, "err1"), (None, "err2"), (None, "err3")])
+    outcome = mm.watch_load(seq, "x", notes.append, interval=0, timeout=100,
+                            sleep=lambda s: None, monotonic=_clock(step=0.0))
+    assert outcome == "api_unreachable"
+    assert notes[0].startswith("❌")
+
+
+def test_watch_load_transient_error_recovers():
+    notes = []
+    good = {"running": True, "healthy": True, "profile": "x", "pid": 9, "port": 8080}
+    seq = _seq([(None, "blip"), ((good), None)])
+    outcome = mm.watch_load(seq, "x", notes.append, interval=0, timeout=100,
+                            sleep=lambda s: None, monotonic=_clock(step=0.0))
+    assert outcome == "loaded"
+
+
+def test_watch_load_cancelled():
+    notes = []
+    seq = _seq([({"running": True, "healthy": False, "profile": "x"}, None)] * 99)
+    calls = iter([False, True])  # cancelled on second poll
+    outcome = mm.watch_load(seq, "x", notes.append, interval=0, timeout=100,
+                            sleep=lambda s: None, monotonic=_clock(step=0.0),
+                            cancelled=lambda: next(calls))
+    assert outcome == "cancelled"
+    assert notes == []
