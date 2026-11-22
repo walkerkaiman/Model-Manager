@@ -1,7 +1,7 @@
 --alias: 'inkling-2-mini-q4kxl'
 -c: '262144'
 -ngl: auto
--fa: 'off'
+-fa: 'on'  # REQUIRED with -ctv q4_0: 'quantized V cache requires flash_attn' (hard abort at context create, killed every MM inkling launch 11-21/11-22; -fa off was the MAINLINE-only workaround and does not apply to this fork — the fork fixes the arch, 5090 combo in #32707 runs FA)
 -b: '512'
 -ub: '512'
 -ctk: q4_0
