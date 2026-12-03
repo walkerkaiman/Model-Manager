@@ -61,7 +61,7 @@ def _start_watcher(client, profile):
             return payload.get("lines") or []
 
         watch_load(client.status, profile, _notify, cancelled=cancelled,
-                   log_fn=log_tail)
+                   log_fn=log_tail, on_fail=lambda: client.stop(force=True))
 
     threading.Thread(target=run, name="mm-launch-watch", daemon=True).start()
 

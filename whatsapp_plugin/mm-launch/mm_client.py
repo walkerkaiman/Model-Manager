@@ -161,8 +161,8 @@ class MMClient:
             body["task"] = task
         return self._request("POST", "/api/switch", body)
 
-    def stop(self):
-        return self._request("POST", "/api/stop")
+    def stop(self, force=False):
+        return self._request("POST", "/api/stop" + ("?force=true" if force else ""))
 
     def logs(self, lines: int = 60):
         return self._request("GET", f"/api/logs?lines={int(lines)}")
@@ -302,7 +302,8 @@ WATCH_TIMEOUT_S = 900.0
 
 def watch_load(status_fn, profile, notify, *, interval=WATCH_INTERVAL_S,
                timeout=WATCH_TIMEOUT_S, sleep=time.sleep,
-               monotonic=time.monotonic, cancelled=None, log_fn=None):
+               monotonic=time.monotonic, cancelled=None, log_fn=None,
+               on_fail=None):
     """Poll status_fn()->(payload, err) until the launched profile resolves.
 
     Calls notify(text) exactly once on a terminal outcome. Returns the
@@ -311,6 +312,10 @@ def watch_load(status_fn, profile, notify, *, interval=WATCH_INTERVAL_S,
 
     log_fn (optional) -> list[str]: on FAILURE outcomes its lines are appended
     to the push, so a died/timeout message already carries the crash trace.
+
+    on_fail (optional) callable: invoked (never raising) right BEFORE the
+    notify on died/timeout outcomes, so the caller can clear a stuck serve
+    process before the user reads the failure push and retries.
     """
     def _fail(base):
         if log_fn is None:
@@ -322,6 +327,14 @@ def watch_load(status_fn, profile, notify, *, interval=WATCH_INTERVAL_S,
         if not tail:
             return base
         return base + "\ndetails (log tail):\n" + "\n".join(tail[-15:])
+
+    def _clear_stuck():
+        if on_fail is None:
+            return
+        try:
+            on_fail()
+        except Exception:
+            pass  # clearing is best-effort; the outcome push still goes out
 
     deadline = monotonic() + timeout
     errors = 0
@@ -351,9 +364,12 @@ def watch_load(status_fn, profile, notify, *, interval=WATCH_INTERVAL_S,
         else:
             downs += 1
             if downs >= 2:  # momentary blip right after launch is not a death
+                _clear_stuck()
                 notify(_fail(LOAD_MSG_FAILED % profile))
                 return "process_died"
         if monotonic() >= deadline:
+            _clear_stuck()  # free the port before the retry lands
             notify(_fail(f"⏱ {profile} not healthy after {int(timeout // 60)} min — "
-                         "check 'model status' or the Model Manager dashboard."))
+                         "stopped it; resend the command to retry, or check the "
+                         "Model Manager dashboard."))
             return "timeout"

@@ -410,3 +410,49 @@ def test_watch_load_failure_survives_broken_log_fn():
     outcome = mm_client.watch_load(seq, "x", notes.append, interval=0, timeout=100,
         sleep=lambda s: None, monotonic=_clock(step=0.0), log_fn=boom)
     assert outcome == "process_died" and notes
+
+
+# ---- on_fail: clear a stuck serve when a load never resolves -----------------
+
+def test_watch_load_timeout_invokes_on_fail_exactly_once():
+    notes, fails = [], []
+    seq = _seq([({"running": True, "healthy": False, "profile": "x"}, None)] * 99)
+    outcome = mm_client.watch_load(seq, "x", notes.append, interval=5, timeout=20,
+                            sleep=lambda s: None, monotonic=_clock(step=5.0),
+                            on_fail=lambda: fails.append(1))
+    assert outcome == "timeout"
+    assert fails == [1]                      # stuck serve cleared once
+    assert "not healthy" in notes[0] and "retry" in notes[0]
+
+
+def test_watch_load_died_invokes_on_fail():
+    notes, fails = [], []
+    seq = _seq([({"running": False}, None)] * 2)
+    outcome = mm_client.watch_load(seq, "x", notes.append, interval=0, timeout=100,
+                            sleep=lambda s: None, monotonic=_clock(step=0.0),
+                            on_fail=lambda: fails.append(1))
+    assert outcome == "process_died"
+    assert fails == [1]
+
+
+def test_watch_load_loaded_never_invokes_on_fail():
+    good = {"running": True, "healthy": True, "profile": "x", "pid": 9, "port": 8080}
+    seq = _seq([(good, None)])
+    def boom():
+        raise AssertionError("must not run on success")
+    outcome = mm_client.watch_load(seq, "x", lambda t: None, interval=0, timeout=100,
+                            sleep=lambda s: None, monotonic=_clock(step=0.0),
+                            on_fail=boom)
+    assert outcome == "loaded"
+
+
+def test_watch_load_on_fail_crash_does_not_break_outcome():
+    notes = []
+    seq = _seq([({"running": True, "healthy": False, "profile": "x"}, None)] * 99)
+    def boom():
+        raise RuntimeError("boom")
+    outcome = mm_client.watch_load(seq, "x", notes.append, interval=5, timeout=20,
+                            sleep=lambda s: None, monotonic=_clock(step=5.0),
+                            on_fail=boom)
+    assert outcome == "timeout"
+    assert notes
