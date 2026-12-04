@@ -312,7 +312,7 @@ def test_api_profiles_expose_tasks():
     for name, p in by_name.items():
         if "error" not in p:
             assert "tasks" in p, f"profile {name} missing tasks key"
-    # every shipped profile exposes all three task lanes (swift + flash-next survive the 2026-09 retirement)
+    # every shipped profile exposes all three task lanes
 
 
 # -- retired profile removal (qwen3.8-27b-dflash2 + qwen3.8-27b-turbo) ---------
@@ -321,10 +321,11 @@ def test_retired_profiles_are_gone_from_disk():
     """dflash2 and turbo profiles were retired 2026-09; the llama.cpp flash-next rows
     (IQ4_XS + Q4_K_XL) were retired 2026-10-04 in favour of the Strata engine rows,
     the two Strata Q4 rows (strata-q4 / strata-q4kxl) were retired the same day,
-    and the IQ3_XXS Strata row was retired 2026-11-01 (IQ3_S is the keeper) —
-    all with their weights deleted; none must resurface."""
+    the IQ3_XXS Strata row was retired 2026-11-01 (IQ3_S is the keeper), and
+    qwen3.8-27b-swift was retired 2026-12-03 (superseded by the qwen4exp qwen35b
+    row) — all with their weights deleted; none must resurface."""
     profile_dir = Path(__file__).resolve().parents[1] / "config" / "profiles"
-    for name in ("qwen3.8-27b-dflash2", "qwen3.8-27b-turbo",
+    for name in ("qwen3.8-27b-dflash2", "qwen3.8-27b-turbo", "qwen3.8-27b-swift",
                  "qwen3.8-flash-next", "qwen3.8-flash-next-q4kxl",
                  "qwen3.8-flash-next-strata-q4", "qwen3.8-flash-next-strata-q4kxl",
                  "qwen3.8-flash-next-strata"):
@@ -332,10 +333,10 @@ def test_retired_profiles_are_gone_from_disk():
             f"retired profile {name} exists on disk"
 
 def test_retirement_kipped_no_survivor():
-    """swift must survive the flash-next llama retirement intact, and the IQ3_S
-    Strata row must still load (IQ3_XXS was retired 2026-11-01)."""
+    """qwen35b (the 2026-12-03 qwen4exp keeper) must carry all three task lanes,
+    and the IQ3_S Strata row must still load (IQ3_XXS was retired 2026-11-01)."""
     m = mm.ModelManager(config_dir=Path(__file__).resolve().parents[1] / "config")
-    p = m.load_profile("qwen3.8-27b-swift")  # raises if the file is gone
+    p = m.load_profile("qwen35b")  # raises if the file is gone
     assert set(p.tasks.keys()) == {"coding", "philosophy", "toolcall"}
     sp = m.load_profile("qwen3.8-flash-next-strata-iq3s")
     assert sp.engine == "strata"
@@ -373,14 +374,14 @@ def _stub_launch(monkeypatch):
 def test_cli_serve_defaults_to_first_task(monkeypatch):
     captured = _stub_launch(monkeypatch)
     # Load a real shipped profile so the default-task resolution has a source
-    # (qwen3.8-27b-swift declares tasks: coding + philosophy + toolcall).
-    result = _runner.invoke(cli.app, ["serve", "qwen3.8-27b-swift"])
+    # (qwen35b declares tasks: coding + philosophy + toolcall).
+    result = _runner.invoke(cli.app, ["serve", "qwen35b"])
     assert result.exit_code == 0, result.output
     assert captured["task"] == "coding"  # first declared task
 
 
 def test_cli_serve_explicit_task(monkeypatch):
     captured = _stub_launch(monkeypatch)
-    result = _runner.invoke(cli.app, ["serve", "qwen3.8-27b-swift", "--task", "philosophy"])
+    result = _runner.invoke(cli.app, ["serve", "qwen35b", "--task", "philosophy"])
     assert result.exit_code == 0, result.output
     assert captured["task"] == "philosophy"

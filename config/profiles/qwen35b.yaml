@@ -1,0 +1,63 @@
+-c: '131072'
+-ngl: auto
+-fa: 'on'
+-ctk: q8_0
+-ctv: q8_0
+# Engram: Qwen4's 20B n-gram lookup table (4-bit engram shard = 11.5 GB, the
+# per_layer_token_embd tensor) lives on CPU/RAM, mmap + lazy so it is paged from
+# SSD on demand instead of being read upfront. GPU holds only the ~19.1 GiB of
+# transformer weights (shard 1 of UD-IQ4_XS).
+-load-mode: mmap
+-lazy-mode: 'on'
+-ot: 'per_layer_token_embd=CPU'
+# MTP head is EMBEDDED in every unsloth UD quant (Q5_K here, ~0.6 GB when the
+# draft is active) — no separate draft file, no -md flag. Depth 2 is the tested
+# optimum (deeper was slower everywhere Unsloth measured).
+--spec-type: draft-mtp
+--spec-draft-n-max: '2'
+--reasoning: 'on'
+--no-reasoning-preserve: true
+--temp: '1.0'
+--top-p: '0.95'
+--top-k: '20'
+--min-p: '0.0'
+cuda_devices:
+- '0'
+description: "Qwen4-35B-A3B (QwenLM, day-0 llama.cpp #33626, qwen4exp arch) UD-IQ4_XS by unsloth — SINGLE GPU (GPU0) fast lane, Unsloth's own 24 GB recommendation. 35B MoE ~3B active + 20B engram offloaded to CPU via -ot; only 10/40 layers carry KV (2 kv heads x 256) so 131k ctx at Q8 KV is ~1.3 GB on-GPU next to 19.1 GiB weights. Native vision (mmproj-BF16 auto). Hybrid thinking: reasoning_effort xhigh/high/low/off honored by the GGUF template. Bench lineage: 61.8 DeepSWE v1.1 / 21.2 Terminal-Bench 4.1 — beats the Flash-Next lane on code agentics."
+kv_offload: true
+# qwen4 support merged 2026-12-03 (#33626); only the b12973 CUDA prebuild knows it.
+# New prebuild layout: flat llama-b<NNNN>/ dir, cudart libs copied alongside.
+bin: /home/kaiman/Documents/Llama.cpp-qwen4/llama-b12973/llama-server
+# Quant-tag ref resolves both UD-IQ4_XS shards from the repo.
+model: unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS
+tasks:
+  # Qwen4 is a hybrid thinker: thinking mode sampling is temp 1.0/top_p 0.95
+  # per the model card; effort lanes are honored by the Qwen4-35B-A3B.jinja template.
+  coding:
+    --reasoning-effort: 'low'
+    --temp: '1.0'
+    --top-p: '0.95'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '0.0'
+    --repeat-penalty: '1.0'
+  philosophy:
+    --reasoning-effort: 'medium'
+    --temp: '1.0'
+    --top-p: '0.95'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '0.0'
+    --repeat-penalty: '1.0'
+  # Tool-call mode — JEV/System-One strategy (see skill jev-style-local-decisions):
+  # zero thinking, greedy deterministic emission. Non-thinking sampling per model
+  # card adds presence_penalty 1.5 (Qwen repetition control when thinking is off).
+  toolcall:
+    -np: '8'
+    --temp: '0'
+    --top-p: '0.8'
+    --top-k: '20'
+    --min-p: '0.0'
+    --presence-penalty: '1.5'
+    --repeat-penalty: '1.0'
+    --reasoning: 'off'
