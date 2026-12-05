@@ -35,7 +35,7 @@ HELP_TEXT = (
     "  model stop              — stop the running serve\n"
     "  model logs [n]          — tail the current serve log (default 60 lines)\n"
     "  <profile> may be shortened: any unique piece of the name matches\n"
-    "    (e.g. 'model switch flash', 'model switch 27b', 'model switch inkling')\n"
+    "    (e.g. 'model switch flash', 'model switch 35b', 'model switch vl')\n"
     "  model aliases           — show your short names\n"
     "  model alias <s> <prof>  — map short name s to a profile\n"
     "  model unalias <s>       — remove a short name\n"

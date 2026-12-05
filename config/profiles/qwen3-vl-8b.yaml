@@ -11,7 +11,7 @@ cuda_devices:
 - '0'
 description: "Qwen3-VL-8B-Instruct (unsloth) Q4_K_M — the vision utility lane. Dense 8B: ~4.7 GB weights + ~1.1 GB mmproj + Q8 KV at 32k ctx all fit one 3090 with room to spare. Vision is automatic: -hf downloads the repo's mmproj-BF16 and --mmproj-auto (default on) wires it in — no --mmproj flag needed. Instruct build: the GGUF chat template has NO enable_thinking switch, so this profile carries no --reasoning/--reasoning-effort flags (they would raise or be inert at launch)."
 kv_offload: true
-# Same modern build the Ornith row uses (Documents/Llama.cpp, knows the qwen3vl arch).
+# The Documents/Llama.cpp build knows the qwen3vl arch (brew llama 10360 predates it).
 bin: /home/kaiman/Documents/Llama.cpp/llama-server
 # Single-file quant-tag ref -> -hf unsloth/Qwen3-VL-8B-Instruct-GGUF:Q4_K_M
 model: unsloth/Qwen3-VL-8B-Instruct-GGUF:Q4_K_M

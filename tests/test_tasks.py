@@ -321,14 +321,17 @@ def test_retired_profiles_are_gone_from_disk():
     """dflash2 and turbo profiles were retired 2026-09; the llama.cpp flash-next rows
     (IQ4_XS + Q4_K_XL) were retired 2026-10-04 in favour of the Strata engine rows,
     the two Strata Q4 rows (strata-q4 / strata-q4kxl) were retired the same day,
-    the IQ3_XXS Strata row was retired 2026-11-01 (IQ3_S is the keeper), and
+    the IQ3_XXS Strata row was retired 2026-11-01 (IQ3_S is the keeper),
     qwen3.8-27b-swift was retired 2026-12-03 (superseded by the qwen4exp qwen35b
-    row) — all with their weights deleted; none must resurface."""
+    row), and inkling-2-mini + ornith-1.5-35b were retired 2026-12-04 (owner
+    directive: inkling is a dead end; ornith's fast-lane role is qwen35b's)
+    — all with their weights deleted; none must resurface."""
     profile_dir = Path(__file__).resolve().parents[1] / "config" / "profiles"
     for name in ("qwen3.8-27b-dflash2", "qwen3.8-27b-turbo", "qwen3.8-27b-swift",
                  "qwen3.8-flash-next", "qwen3.8-flash-next-q4kxl",
                  "qwen3.8-flash-next-strata-q4", "qwen3.8-flash-next-strata-q4kxl",
-                 "qwen3.8-flash-next-strata"):
+                 "qwen3.8-flash-next-strata",
+                 "inkling-2-mini-q4kxl", "ornith-1.5-35b-a3b"):
         assert not (profile_dir / f"{name}.yaml").exists(), \
             f"retired profile {name} exists on disk"
 
