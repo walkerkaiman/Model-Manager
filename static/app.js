@@ -609,6 +609,14 @@ function renderGpus() {
       var f = 100 / (pctW + pctKV + pctO);
       pctW *= f; pctKV *= f; pctO *= f;
     }
+    // Temp meter runs on a FIXED 0 → shutdown-temp scale. The ceiling is the
+    // card's programmed thermal-shutdown point (nvidia-smi "GPU Shutdown
+    // Temp", static per model — 98 C on the RTX 3090s; the backend reads it
+    // once from the VBIOS and sends it as shutdown_c). Linear from 0, so the
+    // bar never rescales between polls and cards compare apples-to-apples.
+    var tempPct = (g.shutdown_c && g.temp_c != null)
+      ? Math.max(0, Math.min(100, (g.temp_c / g.shutdown_c) * 100))
+      : 0;
     var short = g.name.replace("NVIDIA GeForce ", "").replace("NVIDIA ", "");
     // Which model this card is serving: the running snapshot's model, shown on
     // every card that actually holds llama-server weights after a refresh.
@@ -642,8 +650,10 @@ function renderGpus() {
       '<div class="gpu-stat-row">' +
       '<div class="gpu-stat"><div class="gpu-stat-label"><span>Utilization</span><span class="gpu-stat-value">' + g.util_pct + '%</span></div>' +
       '<div class="meter"><div class="meter-fill util" style="width:' + g.util_pct + '%"></div></div></div>' +
-      '<div class="gpu-stat"><div class="gpu-stat-label"><span>Temp</span><span class="gpu-stat-value">' + g.temp_c + '°C</span></div>' +
-      '<div class="meter"><div class="meter-fill temp" style="width:' + Math.min(100, g.temp_c - 30) + '%"></div></div></div>' +
+      '<div class="gpu-stat"><div class="gpu-stat-label"><span>Temp</span><span class="gpu-stat-value">' + g.temp_c + '°C' +
+        (g.shutdown_c ? '<span style="font-weight:500;color:var(--text-muted)"> / ' + g.shutdown_c + '°C</span>' : "") +
+      '</span></div>' +
+      '<div class="meter"><div class="meter-fill temp" style="width:' + tempPct.toFixed(2) + '%"></div></div></div>' +
       "</div></div>";
   }).join("");
 }

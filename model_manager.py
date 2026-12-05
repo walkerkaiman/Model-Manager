@@ -251,29 +251,77 @@ def query_gpu_memory_breakdown() -> dict:
     return result
 
 
+# Programmed thermal-shutdown temperature (nvidia-smi "GPU Shutdown Temp")
+# is burned into each card's VBIOS — it is a static, per-model constant
+# (98 C on the RTX 3090s), so we read it ONCE and cache it forever. The
+# dashboard's temp meter scales 0 -> this value, which keeps the bar
+# readable and identical across cards instead of rescaling with load.
+# Keyed by upper-cased PCI bus id (matches -q's "GPU <busid>" headers).
+_SHUTDOWN_TEMP_CACHE: Optional[dict] = None
+
+
+def gpu_shutdown_temps() -> dict:
+    """Return {pci_bus_id: shutdown_temp_c} from `nvidia-smi -q -d TEMPERATURE`.
+
+    Cached after the first read (the value never changes at runtime, and the
+    dashboard polls /api/gpus every cycle — don't shell out to -q every time).
+    Returns {} when the query is unavailable; callers must handle absence.
+    """
+    global _SHUTDOWN_TEMP_CACHE
+    if _SHUTDOWN_TEMP_CACHE is not None:
+        return _SHUTDOWN_TEMP_CACHE
+    temps: dict = {}
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "-q", "-d", "TEMPERATURE"],
+            stderr=subprocess.DEVNULL, timeout=10,
+        ).decode()
+    except (subprocess.SubprocessError, FileNotFoundError, ValueError):
+        out = ""
+    bus = None
+    for line in out.splitlines():
+        s = line.strip()
+        # "GPU 00000000:02:00.0" opens a per-card block. Note the field rows
+        # ("GPU Shutdown Temp      : 98 C") also start with "GPU " and contain
+        # a colon — only a real PCI bus id (8hex:2hex:2hex.digit) opens one.
+        m_bus = re.match(r"GPU\s+([0-9A-Fa-f]{8}:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}\.[0-9])$", s)
+        if m_bus:
+            bus = m_bus.group(1).upper()
+        elif bus and s.startswith("GPU Shutdown Temp"):
+            m = re.search(r"(\d+)\s*C", s)
+            if m:
+                temps[bus] = int(m.group(1))
+    _SHUTDOWN_TEMP_CACHE = temps
+    return temps
+
+
 def query_gpus() -> list[dict]:
     """Return live per-GPU stats from nvidia-smi.
 
-    Each entry: {index, name, total_gb, free_gb, util_pct, temp_c}.
+    Each entry: {index, name, total_gb, free_gb, util_pct, temp_c, shutdown_c}.
+    shutdown_c is the card's programmed thermal-shutdown temp (static scale
+    ceiling for the dashboard temp meter); None when nvidia-smi didn't report it.
     Returns [] when nvidia-smi is unavailable (headless / no driver) so the
     dashboard can render a degraded state instead of crashing.
     """
     try:
         out = subprocess.check_output(
             ["nvidia-smi",
-             "--query-gpu=index,name,memory.total,memory.free,utilization.gpu,temperature.gpu",
+             "--query-gpu=index,name,memory.total,memory.free,utilization.gpu,temperature.gpu,pci.bus_id",
              "--format=csv,noheader"],
             stderr=subprocess.DEVNULL, timeout=10,
         )
     except (subprocess.SubprocessError, FileNotFoundError, ValueError):
         return []
 
+    shutdown_temps = gpu_shutdown_temps()
     gpus = []
     for line in out.decode().strip().split("\n"):
         parts = [p.strip() for p in line.split(",")]
-        if len(parts) != 6:
+        if len(parts) != 7:
             continue
         try:
+            bus_id = parts[6].upper()
             gpus.append({
                 "index": int(parts[0]),
                 "name": parts[1],
@@ -281,6 +329,7 @@ def query_gpus() -> list[dict]:
                 "free_gb": float(parts[3].replace(" MiB", "")) / 1024,
                 "util_pct": int(parts[4].replace(" %", "")),
                 "temp_c": int(parts[5].replace(" °C", "")),
+                "shutdown_c": shutdown_temps.get(bus_id),
             })
         except ValueError:
             continue

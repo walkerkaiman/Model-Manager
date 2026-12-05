@@ -659,6 +659,45 @@ describe("GPU KV cache slice", () => {
   });
 });
 
+// -- GPU temp meter: fixed 0 → programmed shutdown-temp scale ---------------
+
+describe("GPU temp meter scale", () => {
+  it("scales linearly from 0 to the shutdown temp and clamps at the top", async () => {
+    await bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": FIXTURE_STATUS,
+      "/api/gpus": { gpus: [
+        { index: 0, name: "NVIDIA GeForce RTX 3090", total_gb: 24, free_gb: 4.7, util_pct: 22, temp_c: 49, shutdown_c: 98 },
+        { index: 1, name: "NVIDIA GeForce RTX 3090", total_gb: 24, free_gb: 1.9, util_pct: 43, temp_c: 110, shutdown_c: 98 },
+      ] },
+      "/api/profiles": FIXTURE_PROFILES,
+      "/api/categories": FIXTURE_CATEGORIES,
+    });
+    const cards = [ ...document.querySelectorAll("#gpu-grid .gpu-card") ];
+    // 49 C on a 98 C shutdown ceiling = exactly half the bar…
+    expect(parseFloat(cards[0].querySelector(".meter-fill.temp").style.width)).toBeCloseTo(50, 1);
+    // …and past-shutdown readings clamp to full, never overflow the meter.
+    expect(parseFloat(cards[1].querySelector(".meter-fill.temp").style.width)).toBe(100);
+    // The ceiling is shown next to the reading so the gauge is explicit.
+    expect(cards[0].textContent).toContain("/ 98°C");
+  });
+
+  it("renders an empty bar when no shutdown scale is known", async () => {
+    await bootWith({
+      "/api/config": FIXTURE_CONFIG,
+      "/api/status": FIXTURE_STATUS,
+      "/api/gpus": { gpus: [
+        { index: 0, name: "NVIDIA GeForce RTX 3090", total_gb: 24, free_gb: 4.7, util_pct: 22, temp_c: 76 },
+      ] },
+      "/api/profiles": FIXTURE_PROFILES,
+      "/api/categories": FIXTURE_CATEGORIES,
+    });
+    const card = document.querySelector("#gpu-grid .gpu-card");
+    // No static scale → no bar (the old ad-hoc temp-minus-30 scale is gone).
+    expect(parseFloat(card.querySelector(".meter-fill.temp").style.width)).toBe(0);
+  });
+});
+
 // -- server card status -----------------------------------------------------
 
 describe("server card status (no feed)", () => {

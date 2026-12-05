@@ -25,17 +25,38 @@ from model_manager_server import app  # noqa: E402
 
 # -- query_gpus() -------------------------------------------------------------
 
-FAKE_SMI = b"""0, NVIDIA GeForce RTX 3090, 24576 MiB, 4824 MiB, 22 %, 76
-1, NVIDIA GeForce RTX 3090, 24576 MiB, 1976 MiB, 43 %, 62
+FAKE_SMI = b"""0, NVIDIA GeForce RTX 3090, 24576 MiB, 4824 MiB, 22 %, 76, 00000000:02:00.0
+1, NVIDIA GeForce RTX 3090, 24576 MiB, 1976 MiB, 43 %, 62, 00000000:03:00.0
+"""
+
+# `nvidia-smi -q -d TEMPERATURE` reply for the two cards above. Shutdown
+# temp is the programmed ceiling the dashboard temp meter scales against.
+FAKE_SMI_TEMP = b"""
+============== NVML Statistics ==============
+
+GPU 00000000:02:00.0
+    Temperature
+        GPU Current Temp                               : 76 C
+        GPU Shutdown Temp                              : 98 C
+        GPU Slowdown Temp                              : 95 C
+
+GPU 00000000:03:00.0
+    Temperature
+        GPU Current Temp                               : 62 C
+        GPU Shutdown Temp                              : 98 C
+        GPU Slowdown Temp                              : 95 C
 """
 
 
 def _fake_check_output(cmd, **kw):
     assert "nvidia-smi" in cmd[0] or cmd[0].endswith("nvidia-smi")
+    if "-d" in cmd and "TEMPERATURE" in cmd:
+        return FAKE_SMI_TEMP
     return FAKE_SMI
 
 
 def test_query_gpus_parses_nvidia_smi(monkeypatch):
+    monkeypatch.setattr(model_manager, "_SHUTDOWN_TEMP_CACHE", None)
     monkeypatch.setattr(
         model_manager.subprocess, "check_output", _fake_check_output
     )
@@ -48,9 +69,12 @@ def test_query_gpus_parses_nvidia_smi(monkeypatch):
     assert g0["free_gb"] == pytest.approx(4824 / 1024)
     assert g0["util_pct"] == 22
     assert g0["temp_c"] == 76
+    # Static scale ceiling for the dashboard temp meter, matched by PCI bus id.
+    assert g0["shutdown_c"] == 98
     assert g1["index"] == 1
     assert g1["free_gb"] == pytest.approx(1976 / 1024)
     assert g1["util_pct"] == 43
+    assert g1["shutdown_c"] == 98
 
 
 def test_query_gpus_returns_empty_on_missing_nvidia_smi(monkeypatch):
@@ -73,6 +97,7 @@ def test_query_gpus_returns_empty_on_timeout(monkeypatch):
 
 @pytest.fixture()
 def client(monkeypatch):
+    monkeypatch.setattr(model_manager, "_SHUTDOWN_TEMP_CACHE", None)
     monkeypatch.setattr(
         model_manager.subprocess, "check_output", _fake_check_output
     )
@@ -90,8 +115,10 @@ def test_api_gpus_shape(client):
     assert set(data.keys()) == {"gpus", "history", "kv_summary"}
     assert len(data["gpus"]) == 2
     g = data["gpus"][0]
-    for key in ("index", "name", "total_gb", "free_gb", "util_pct", "temp_c", "kv_cache_gb"):
+    for key in ("index", "name", "total_gb", "free_gb", "util_pct", "temp_c",
+                "kv_cache_gb", "shutdown_c"):
         assert key in g, f"missing key {key}"
+    assert g["shutdown_c"] == 98
 
 
 def test_api_gpus_history_accumulates(client):
