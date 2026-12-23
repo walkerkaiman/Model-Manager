@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 from model_manager import (
     ModelManager,
     ModelProfile,
-    PortBusyError,
+    BusyError,
     PROJECT_ROOT,
     estimate_profile_vram,
     find_dflash_addon,
@@ -156,6 +156,17 @@ class LaunchRequest(BaseModel):
     task: Optional[str] = None
     # GPU choice for this launch: "1" / "0,1"; "" = auto-assign; omitted = profile pin.
     cuda_devices: Optional[str] = None
+    # Which of the two models this is: "main" (default) or "second".
+    slot: Optional[str] = None
+
+
+def _slot(name: Optional[str]) -> ModelManager:
+    if name in (None, "", "main"):
+        return mm
+    try:
+        return mm.in_slot(name)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 class CreateProfileRequest(BaseModel):
@@ -198,11 +209,23 @@ def get_gpus():
     """
     gpus = query_gpus()
 
-    # KV cache currently allocated by the running model, sliced per GPU.
-    # running_kv_allocation() returns None when nothing is running, so the
-    # dashboard sees kv_cache_gb = 0 / no spill on idle cards.
+    # Per running model: KV cache by card, measured memory by card, and its name.
+    # `kv` stays the main model's summary for existing callers.
     kv = mm.running_kv_allocation()
-    kv_by_gpu = (kv or {}).get("per_gpu_gb") or {}
+    kv_by_gpu: dict[str, float] = {}
+    models_on: dict[str, list[dict]] = {}
+    for m in mm.slots():
+        if not m.is_running():
+            continue
+        alloc = kv if m is mm else m.running_kv_allocation()
+        for idx, gb in ((alloc or {}).get("per_gpu_gb") or {}).items():
+            kv_by_gpu[idx] = kv_by_gpu.get(idx, 0.0) + gb
+        state = m._read_state() or {}
+        name = state.get("profile")
+        if name in (None, "external", "inline"):
+            name = state.get("model") or "model"
+        for idx, gb in m.gpu_memory().items():
+            models_on.setdefault(idx, []).append({"slot": m.slot, "name": name, "vram_gb": round(gb, 2)})
 
     # Per-card split of what actually holds VRAM: llama-server processes vs
     # everything else (desktop, browser, other apps) — from nvidia-smi's
@@ -213,7 +236,9 @@ def get_gpus():
         for g in gpus:
             idx = str(g["index"])
             split = mem_split.get(idx) or {}
-            model_gb = float(split.get("model_gb", 0.0))
+            g["models"] = models_on.get(idx, [])
+            # Our own models if any run here (Strata too), else whatever llama-server holds.
+            model_gb = sum(m["vram_gb"] for m in g["models"]) or float(split.get("model_gb", 0.0))
             # KV (from the ctx estimate) is a slice of what llama-server holds;
             # clamp so it can't exceed measured process memory, then derive
             # weights and overhead as residuals — every bar segment below is
@@ -537,15 +562,18 @@ async def cancel_download(req: DownloadRequest):
 
 @app.get("/api/status")
 def get_status():
-    return mm.status()
+    """The main model at the top level (what single-model callers expect), both under `slots`."""
+    slots = [m.status() for m in mm.slots()]
+    return {**slots[0], "slots": slots}
 
 
 @app.post("/api/launch")
 def launch(req: LaunchRequest):
-    if mm.is_running():
-        return {"status": "already_running", "pid": mm._read_pid()}
+    target = _slot(req.slot)
+    if target.is_running():
+        return {"status": "already_running", "pid": target._read_pid()}
     try:
-        proc = mm.launch(
+        proc = target.launch(
             profile_name=req.profile,
             model=req.model,
             extra_params=req.extra_params,
@@ -554,18 +582,20 @@ def launch(req: LaunchRequest):
             cuda_devices=req.cuda_devices,
         )
         if proc is None:  # someone else's launch got there first
-            return {"status": "already_running", "pid": mm._read_pid()}
+            return {"status": "already_running", "pid": target._read_pid()}
         return {"status": "launched", "pid": proc.pid}
     except ValueError as e:
         # Task resolution errors (unknown task, task on a no-tasks profile,
         # missing task on a tasks profile) — client error, not a crash.
         raise HTTPException(400, str(e))
-    except PortBusyError as e:
+    except BusyError as e:
         # Port held by a live process we can't manage — double-loading would
         # load two models onto one slot. Refuse loudly (see 2026-11-22).
         raise HTTPException(409, str(e))
     except FileNotFoundError as e:  # engine not installed yet — actionable, client-side fixable
         raise HTTPException(503, str(e))
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(500, str(e))
 
@@ -580,7 +610,7 @@ def switch(req: LaunchRequest):
     409 if the port somehow stays busy — never two models on one slot.
     """
     try:
-        stopped, proc = mm.switch(
+        stopped, proc = _slot(req.slot).switch(
             profile_name=req.profile,
             model=req.model,
             extra_params=req.extra_params,
@@ -592,10 +622,12 @@ def switch(req: LaunchRequest):
         return {"status": "launched", "pid": pid, "stopped_previous": stopped}
     except ValueError as e:
         raise HTTPException(400, str(e))
-    except PortBusyError as e:
+    except BusyError as e:
         raise HTTPException(409, str(e))
     except FileNotFoundError as e:
         raise HTTPException(503, str(e))
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(500, str(e))
 
@@ -615,15 +647,15 @@ async def get_dflash(model: Optional[str] = None):
 
 
 @app.post("/api/stop")
-def stop(force: bool = False):
-    result = mm.stop(force=force)
+def stop(force: bool = False, slot: Optional[str] = None):
+    result = _slot(slot).stop(force=force)
     return {"status": "stopped" if result else "not_running"}
 
 
 @app.get("/api/logs")
-def get_logs(lines: int = 60):
+def get_logs(lines: int = 60, slot: Optional[str] = None):
     """Tail of the CURRENT launch log — what to read when a load dies."""
-    return mm.tail_log(max(1, min(lines, 500)))
+    return _slot(slot).tail_log(max(1, min(lines, 500)))
 
 
 @app.get("/api/logs/history")

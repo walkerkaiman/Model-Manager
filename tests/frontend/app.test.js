@@ -416,6 +416,54 @@ describe("launch and stop", () => {
   });
 });
 
+// -- two models ---------------------------------------------------------------
+
+describe("second model", () => {
+  const MAIN = { slot: "main", running: true, healthy: true, pid: 1, port: 8080, profile: "qwen3.8-flash-next", gpus: ["0"] };
+  const SECOND = { slot: "second", running: true, healthy: true, pid: 2, port: 8090, profile: "muse30b", gpus: ["1"],
+                   url: "http://127.0.0.1:8090/v1" };
+  const boot = (second, routes) => bootWith({
+    "/api/config": FIXTURE_CONFIG,
+    "/api/status": { ...MAIN, slots: [MAIN, second] },
+    "/api/gpus": { gpus: FIXTURE_GUSPS.gpus.map((g, i) => ({
+      ...g, weights_gb: 16, kv_cache_gb: 1, models: [{ slot: "x", name: i ? "org/Muse-30B-GGUF:Q8_0" : "qwen3.8-flash", vram_gb: 17 }] })) },
+    "/api/profiles": FIXTURE_PROFILES,
+    "/api/profiles/qwen3.8-flash-next": FIXTURE_PROFILES.profiles[0],
+    "/api/categories": FIXTURE_CATEGORIES,
+    ...routes,
+  });
+  const post = (path) => window.fetch.mock.calls.find(([u, o]) => o && o.method === "POST" && String(u).startsWith(path));
+
+  it("shows the second model with its address, and each card's own model", async () => {
+    await boot(SECOND);
+    const row = document.querySelector("#second-slot");
+    expect(row.hidden).toBe(false);
+    expect(row.textContent).toContain("muse30b");
+    expect(row.textContent).toContain("http://127.0.0.1:8090/v1");
+    const cards = [...document.querySelectorAll(".gpu-model")].map((e) => e.textContent);
+    expect(cards).toEqual(["qwen3.8-flash", "Muse-30B Q8_0"]);
+  });
+
+  it("hides the row when nothing runs there, and launches beside the main model without asking", async () => {
+    const a = await boot({ slot: "second", running: false, port: 8090 },
+      { "POST /api/launch": () => ({ status: "launched", pid: 9 }) });
+    expect(document.querySelector("#second-slot").hidden).toBe(true);
+    window.confirm = () => { throw new Error("nothing is being replaced"); };
+    a.selectProfile("qwen3.8-flash-next");
+    document.querySelector("#launch-slot").value = "second";
+    await a.launch();
+    expect(JSON.parse(post("/api/launch")[1].body).slot).toBe("second");
+  });
+
+  it("stops only the second model", async () => {
+    await boot(SECOND, { "POST /api/stop": () => ({ status: "stopped" }) });
+    window.confirm = (q) => { expect(q).toContain("muse30b"); return true; };
+    document.querySelector("#second-stop").click();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(String(post("/api/stop")[0])).toBe("/api/stop?slot=second");
+  });
+});
+
 // -- task modes (coding / philosophy) -----------------------------------------
 
 const TASK_PROFILES = {

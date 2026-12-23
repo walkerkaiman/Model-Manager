@@ -17,14 +17,12 @@ Usage:
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import List, Optional
 
 import typer
-import yaml
 
-from model_manager import ModelManager, ModelProfile, PortBusyError, PROJECT_ROOT
+from model_manager import BusyError, ModelManager, ModelProfile, PROJECT_ROOT
 from llama_params import param_registry
 
 app = typer.Typer(
@@ -41,6 +39,16 @@ param_app = typer.Typer(name="params", help="List and search llama serve paramet
 
 def get_mm() -> ModelManager:
     return ModelManager()
+
+
+SLOT_OPTION = typer.Option("main", "--slot", help="Which model: 'main' or 'second' (two can run at once)")
+
+
+def get_slot(slot: str) -> ModelManager:
+    try:
+        return get_mm().in_slot(slot)
+    except ValueError as e:
+        raise typer.BadParameter(str(e))
 
 
 def format_profile_table(profiles: List[str]) -> None:
@@ -126,9 +134,10 @@ def serve(
     dflash2: bool = typer.Option(False, "--dflash2/--no-dflash2", help="Enable DFlash2 spec-draft addon (if one is registered for this model)"),
     extra: Optional[List[str]] = typer.Option(None, "--extra", "-e", help="Extra params in form 'flag=value'"),
     task: Optional[str] = typer.Option(None, "--task", "-t", help="Task mode from the profile's tasks: section (required when the profile declares tasks)."),
+    slot: str = SLOT_OPTION,
 ):
     """Launch a llama serve instance from a profile or inline model."""
-    mm = get_mm()
+    mm = get_slot(slot)
 
     if mm.is_running():
         pid = mm._read_pid()
@@ -224,15 +233,8 @@ def serve(
             task=task,
             cuda_devices=cuda_list,
         )
-    except ValueError as e:
+    except (ValueError, FileNotFoundError, BusyError) as e:
         typer.secho(f"Refusing to launch: {e}", fg="red", err=True)
-        raise typer.Exit(1)
-    except PortBusyError as e:
-        # Port held by a live serve we couldn't adopt/stop — launching would
-        # stack a second model onto the same slot (2026-11-22 incident).
-        typer.secho(f"Refusing to launch: {e}", fg="red", err=True)
-        typer.secho("Run 'model_manager stop' first (it now really quiesces "
-                    "the port), or 'switch' to do both atomically.", err=True)
         raise typer.Exit(1)
 
 
@@ -240,6 +242,7 @@ def serve(
 def switch(
     profile: Optional[str] = typer.Argument(None, help="Profile name to switch to"),
     task: Optional[str] = typer.Option(None, "--task", help="Task lane on the profile"),
+    slot: str = SLOT_OPTION,
 ):
     """Stop the running serve (fully: process reaped, port freed), then launch the target.
 
@@ -247,10 +250,10 @@ def switch(
     server, so a bad profile/task never leaves the port down, and can never
     end up with two models loading on the same slot.
     """
-    mm = get_mm()
+    mm = get_slot(slot)
     try:
         stopped, proc = mm.switch(profile_name=profile, task=task)
-    except (ValueError, PortBusyError, FileNotFoundError) as e:
+    except (ValueError, BusyError, FileNotFoundError) as e:
         typer.secho(f"Switch failed: {e}", fg="red", err=True)
         raise typer.Exit(1)
     if proc is None:
@@ -262,24 +265,25 @@ def switch(
 @app.command()
 def stop(
     force: bool = typer.Option(False, "--force", "-f", help="Force kill (SIGKILL)"),
+    slot: str = SLOT_OPTION,
 ):
     """Stop the running llama serve instance."""
-    mm = get_mm()
+    mm = get_slot(slot)
     mm.stop(force=force)
 
 
 @app.command()
 def status():
-    """Check status of the running instance."""
-    mm = get_mm()
-    s = mm.status()
-    if s["running"]:
-        pid = s["pid"]
-        healthy = "✓ healthy" if s["healthy"] else "✗ not responding"
-        print(f"Running: PID={pid}, port={s['port']} — {healthy}")
-    else:
-        print(f"Not running (last PID file: {PID_FILE if Path(PID_FILE).exists() else 'N/A'})")
-    print(f"Log: {mm.log_file}")
+    """Check status of the running models."""
+    for m in get_mm().slots():
+        s = m.status()
+        if s["running"]:
+            healthy = "✓ healthy" if s["healthy"] else "✗ not responding"
+            print(f"{s['slot']}: {s['profile']} on GPU {','.join(s['gpus']) or '?'} "
+                  f"PID={s['pid']}, port={s['port']} — {healthy}")
+            print(f"  Log: {m.log_file}")
+        else:
+            print(f"{s['slot']}: not running")
 
 
 @app.command()
@@ -375,13 +379,12 @@ def download(
 
     # Check if already cached
     if mm.is_model_cached(model_ref):
-        print(f"  Already cached — no download needed.")
+        print("  Already cached — no download needed.")
         return
 
     print(f"  Downloading: {model_ref}")
     print(f"  Cache: {mm.cache_dir}")
 
-    from huggingface_hub import HfApi
     total_fmt = "—"
     last_pct = -1
 
@@ -477,9 +480,6 @@ def param_info(
 
 
 app.add_typer(param_app, name="params")
-
-# PID_FILE needs to be accessible in status command
-PID_FILE = str(PROJECT_ROOT / ".llama-server-pid")
 
 
 if __name__ == "__main__":

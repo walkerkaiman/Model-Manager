@@ -103,6 +103,7 @@ def _isolated_mm(tmp_path, monkeypatch):
     class FakeProc:
         pid = 4242
     monkeypatch.setattr(mm.subprocess, "Popen", lambda *a, **kw: FakeProc())
+    monkeypatch.setattr(mm, "_gpu_processes", lambda: [])  # nvidia-smi runs through Popen too
     return obj
 
 

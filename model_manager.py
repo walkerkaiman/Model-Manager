@@ -797,6 +797,15 @@ STATE_FILE = PROJECT_ROOT / ".llama-server-state.json"
 LOG_FILE = PROJECT_ROOT / ".llama-server.log"
 LOG_DIR = PROJECT_ROOT / "logs"  # per-launch rotated logs (newest 30 kept)
 
+# Two models can run at once. Each slot has its own port and runtime files; "main"
+# keeps the original names, so everything that only knows one model still works.
+SLOTS = ("main", "second")
+
+
+def _slot_file(path: Path, slot: str) -> Path:
+    return path if slot == "main" else path.with_name(f"{path.stem}-{slot}{path.suffix}")
+
+
 # stop() quiescence budget. The 2026-11-22 double-load incident: a switch's
 # stop() saw a missing PID file, reported "nothing running", and the switch
 # launched a SECOND server onto the port the first one still held. stop() must
@@ -817,7 +826,15 @@ def _write_atomic(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-class PortBusyError(RuntimeError):
+class BusyError(RuntimeError):
+    """Launching now would collide with a running model. The API answers 409."""
+
+
+class GpuBusyError(BusyError):
+    """The other model leaves too little room on the chosen card."""
+
+
+class PortBusyError(BusyError):
     """The serve port is held by a live process — launching would stack a
     second server onto it (the double-load failure mode). Raised by
     launch(); the API maps it to 409 so no caller can race past it."""
@@ -864,6 +881,7 @@ DEFAULT_GLOBAL_CONFIG: dict[str, Any] = {
     "dflash2_bin": "/home/kaiman/Documents/Llama.cpp/llama-server",
     "host": "127.0.0.1",
     "port": 8080,
+    "second_port": 8090,  # where the second model answers (see SLOTS)
     "hf_cache_dir": str(Path.home() / ".cache" / "huggingface"),
     "auto_download": True,  # pre-fetch uncached models on server startup
 }
@@ -1283,17 +1301,83 @@ class ModelManager:
     - Generating shell scripts from profiles (backwards compat)
     """
 
-    def __init__(self, config_dir: Optional[Path] = None):
+    def __init__(self, config_dir: Optional[Path] = None, slot: str = "main"):
+        self.slot = slot
+        self._other: Optional["ModelManager"] = None  # the other slot, see in_slot()
         self.config_dir = config_dir or CONFIG_DIR
         self.profiles_dir = self.config_dir / "profiles"
         self.global_config_path = self.config_dir / "model_manager.yaml"
-        self.pid_file = PID_FILE
-        self.state_file = STATE_FILE
-        self.log_file = LOG_FILE
+        self.pid_file = _slot_file(PID_FILE, slot)
+        self.state_file = _slot_file(STATE_FILE, slot)
+        self.log_file = _slot_file(LOG_FILE, slot)
         self.log_dir = LOG_DIR
 
         # Load global config
         self._config = self._load_global_config()
+
+    # -- Slots ----------------------------------------------------------------
+
+    def in_slot(self, slot: Optional[str]) -> "ModelManager":
+        """The manager for *slot* (None = main). ValueError for unknown names."""
+        slot = slot or "main"
+        if slot not in SLOTS:
+            raise ValueError(f"Unknown slot {slot!r}: use {' or '.join(SLOTS)}")
+        if slot == self.slot:
+            return self
+        if self._other is None:
+            other = ModelManager(self.config_dir, slot=slot)
+            other.profiles_dir, other.log_dir, other._config = self.profiles_dir, self.log_dir, self._config
+            other._other, self._other = self, other
+        return self._other
+
+    def slots(self) -> list["ModelManager"]:
+        return [self.in_slot(name) for name in SLOTS]
+
+    @staticmethod
+    def _strata_cards(profile: ModelProfile) -> list[str]:
+        cards = str(strata_config_params(profile).get("--gpu", "")).split(",")
+        return [c.strip() for c in cards if c.strip().isdigit()] or [str(g["index"]) for g in query_gpus()]
+
+    def cards_in_use(self) -> list[str]:
+        """Cards the running model was given or holds memory on."""
+        if not self.is_running():
+            return []
+        state = self._read_state() or {}
+        cards = [str(c) for c in state.get("cuda_devices") or []]
+        if not cards and state.get("engine") == "strata":
+            try:
+                cards = self._strata_cards(self.load_profile(state.get("profile") or ""))
+            except (FileNotFoundError, ValueError):
+                pass  # adopted or since deleted: measured memory has to do
+        return sorted({*cards, *self.gpu_memory()})
+
+    def _check_room(self, profile: ModelProfile, reclaim: Optional[dict[str, float]] = None) -> None:
+        """Refuse a launch the other slot's model leaves no room for.
+
+        llama.cpp would not fail: it would quietly run layers on the CPU.
+        *reclaim* is memory (by card) a switch frees before launching. With no
+        other model running nothing is checked.
+        """
+        other = next(s for s in self.slots() if s is not self)
+        taken = set(other.cards_in_use())
+        if not taken:
+            return
+        strata = profile.engine == "strata"
+        cards = self._strata_cards(profile) if strata else profile.cuda_devices
+        if cards and not taken & set(cards):
+            return
+        name = (other._read_state() or {}).get("profile") or "another model"
+        where = f"GPU {', '.join(cards)}" if cards else "No GPU"
+        if strata:
+            raise GpuBusyError(f"{where}: {name} is running there and Strata needs the whole card. Stop {name} first.")
+        need = estimate_profile_vram(profile)
+        free = {str(i): gb + (reclaim or {}).get(str(i), 0.0) for i, gb in _query_gpu_vram()}
+        # No card chosen yet: one card, or split over all of them.
+        room = sum(free.get(c, 0.0) for c in cards) if cards else sum(free.values())
+        if need > room:
+            has = f"has {room:.1f} GB free" if cards else f"has room ({room:.1f} GB free in total)"
+            raise GpuBusyError(f"{where} {has} while {name} is running; {profile.name} needs about "
+                               f"{need:.1f} GB. Choose another GPU or stop {name} first.")
 
     def _load_global_config(self) -> dict[str, Any]:
         """Load or create the global config file."""
@@ -1610,7 +1694,8 @@ class ModelManager:
 
     @property
     def port(self) -> int:
-        return self._config.get("port", DEFAULT_GLOBAL_CONFIG["port"])
+        key = "port" if self.slot == "main" else f"{self.slot}_port"
+        return int(self._config.get(key, DEFAULT_GLOBAL_CONFIG[key]))
 
     def _read_pid(self) -> Optional[int]:
         """Read the PID from the PID file."""
@@ -1957,9 +2042,12 @@ class ModelManager:
                      "params": state.get("params") or {}}
 
         return {
+            "slot": self.slot,
             "running": running,
             "pid": pid if running else None,
             "port": self.port,
+            "url": f"http://{self.host}:{self.port}/v1",
+            "gpus": self.cards_in_use() if running else [],
             "healthy": healthy,
             "model": (state or {}).get("model"),
             "task": (state or {}).get("task"),
@@ -2156,6 +2244,11 @@ class ModelManager:
         # DFlash2 addon — enable when requested via API/CLI or saved on the profile
         if dflash2:
             profile.dflash2 = True
+
+        if self.slot != "main":
+            if profile.engine == "strata":
+                raise ValueError("Strata profiles only run as the main model: their port is set in the Strata config")
+            profile.port = None  # a port saved on the profile belongs to the main slot
         return profile
 
     @staticmethod
@@ -2181,6 +2274,7 @@ class ModelManager:
         # which manages its own GPU/RAM layout (experts across cards) and serves the same
         # OpenAI API. Hand off to setup's run script; reuse Popen/PID/state via _spawn.
         if profile.engine == "strata":
+            self._check_room(profile)
             cmd, env = profile.to_command(self.llama_bin, self.host, self.port, self.dflash2_bin)
             if not background:
                 os.execvpe(cmd[0], cmd, env)
@@ -2205,6 +2299,8 @@ class ModelManager:
             # fitter balances layers itself. Single-card: drop any stale split.
             if len(cuda_list) < 2:
                 profile.params.pop("--tensor-split", None)
+
+        self._check_room(profile)
 
         # KV cache goes on the GPU unless the profile says --no-kv-offload.
         profile.kv_offload = _explicit_kv_offload(profile.params)
@@ -2249,7 +2345,7 @@ class ModelManager:
         if not runtime or not (Path(runtime) / "bus").exists() or not shutil.which("systemd-run"):
             return []
         return ["systemd-run", "--user", "--scope", "--quiet", "--collect",
-                f"--unit=model-{self.port}-{time.time_ns()}", "--"]
+                f"--unit=model-{self.slot}-{time.time_ns()}", "--"]
 
     def _spawn(self, profile: "ModelProfile", task: Optional[str], cmd: list[str], env: dict[str, str]):
         """Spawn the launch command in its own session (killpg-safe stop) and record PID + state snapshot."""
@@ -2478,6 +2574,7 @@ class ModelManager:
             # running model is still up.
             target = self._resolve(profile_name, model, extra_params, dflash2, task, cuda_devices)
             self._require_engine(target.to_command(self.llama_bin, self.host, self.port, self.dflash2_bin)[0])
+            self._check_room(target, reclaim=self.gpu_memory())
             stopped = self.stop()
             proc = self.launch(
                 profile_name=profile_name,
@@ -2506,7 +2603,8 @@ class ModelManager:
         cuda_devices = None
         if not profile_name and not model:
             state = self._read_state() or {}
-            cuda_devices = state.get("cuda_devices") or None
+            if state.get("engine") != "strata":
+                cuda_devices = state.get("cuda_devices") or None
             prev = state.get("profile")
             if prev and prev not in ("external", "inline"):
                 profile_name = prev

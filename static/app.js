@@ -506,6 +506,7 @@ function renderStatus() {
   var detail = $("#status-detail");
   if (!badge || !detail) return;
   var s = state.status;
+  renderSecondModel();
   // Persistent loaded-model row: always in sync with the live /api/status
   // snapshot, so it stays correct across page refreshes and reconnects.
   var lm = $("#loaded-model");
@@ -545,6 +546,31 @@ function renderStatus() {
     var taskPart2 = s.task ? " · task " + s.task : "";
     detail.textContent = "PID " + s.pid + " · :" + s.port + " · waiting for /health" + modelPart2 + taskPart2;
   }
+}
+
+// The status of one of the two models; an older backend only reports the main one.
+function slotStatus(slot) {
+  var slots = (state.status && state.status.slots) || [];
+  for (var i = 0; i < slots.length; i++) if (slots[i].slot === slot) return slots[i];
+  return slot === "main" ? state.status : null;
+}
+
+function renderSecondModel() {
+  var row = $("#second-slot");
+  if (!row) return;
+  var s = slotStatus("second");
+  var on = !!(s && s.running);
+  row.hidden = !on;
+  $("#stop-btn").textContent = on ? "Stop main" : "Stop";
+  if (!on) return;
+  row.classList.toggle("starting", !s.healthy);
+  $("#second-name").textContent = shortModel(s.model || "", s.profile || "");
+  $("#second-detail").textContent = [
+    s.healthy ? "healthy" : "starting",
+    s.gpus && s.gpus.length ? "GPU " + s.gpus.join(", ") : "",
+    s.task ? "task " + s.task : "",
+    s.url || ":" + s.port,
+  ].filter(Boolean).join(" · ");
 }
 
 // Short display name for the running model: prefer a real profile short-name,
@@ -613,6 +639,9 @@ function renderGpus() {
     // Which model this card is serving: the running snapshot's model, shown on
     // every card that actually holds llama-server weights after a refresh.
     var runModel = (state.status && state.status.running) ? shortModel(state.status.model || "", state.status.profile || "") : "";
+    if (g.models) runModel = g.models.map(function (m) {
+      return m.name.indexOf("/") === -1 ? m.name : shortModel(m.name, "");  // profile name, else a model ref
+    }).join(" + ");
     var modelLabel = runModel && hasBreakdown && g.weights_gb > 0.05
       ? '<div class="gpu-model">' + esc(runModel) + "</div>"
       : "";
@@ -728,6 +757,12 @@ function fillLaunchCard() {
   refreshSettingsEditors();
   if (!p) return;
   if (model) model.value = p.model || "";
+  // Strata's port is fixed in its own config, so it can only be the main model.
+  var slot = $("#launch-slot");
+  if (slot) {
+    slot.options[1].disabled = p.engine === "strata";
+    if (p.engine === "strata") slot.value = "main";
+  }
   if (cuda && !state.gpuEdited) cuda.value = (p.cuda_devices || []).join(",");
   if (summary) {
     var nParams = Object.keys(p.params || {}).length;
@@ -831,16 +866,18 @@ async function launch() {
       extra_params: (state.selectedProfile && effectiveParams()) || {},
       dflash2: !!(p && p.dflash2),
       task: state.selectedProfile ? (state.selectedTask || undefined) : undefined,
+      slot: ($("#launch-slot") || {}).value || "main",
       // GPU choice for this launch; blank = auto-assign (as the preview shows).
       cuda_devices: (($("#launch-cuda") || {}).value || "").trim(),
     };
     // A serve is already holding the port: go through the atomic switch
     // endpoint, which stops the running model FOR REAL (process reaped, port
     // freed) before launching this one — never two models on one slot.
-    var running = state.status && state.status.running;
+    var current = slotStatus(body.slot);
+    var running = current && current.running;
     var path = "/api/launch";
     if (running) {
-      var cur = state.status.profile || "the running model";
+      var cur = current.profile || "the running model";
       if (typeof window.confirm === "function" &&
           !window.confirm("Stop " + cur + " and launch this profile instead?")) {
         return;  // finally-block re-enables the button
@@ -864,13 +901,14 @@ async function launch() {
   }
 }
 
-async function stop() {
-  var name = (state.status && state.status.profile) || "the model";
+async function stop(slot) {
+  slot = slot === "second" ? "second" : "main";  // also called with a click event
+  var name = (slotStatus(slot) || {}).profile || "the model";
   if (typeof window.confirm === "function" && !window.confirm("Stop " + name + "?")) return;
-  var btn = $("#stop-btn");
+  var btn = $(slot === "second" ? "#second-stop" : "#stop-btn");
   if (btn) btn.disabled = true;
   try {
-    var res = await apiPost("/api/stop");
+    var res = await apiPost("/api/stop" + (slot === "main" ? "" : "?slot=" + slot));
     showToast(res.status === "stopped" ? "Stopped" : "Not running", res.status === "stopped" ? "success" : "");
     refreshAll().catch(function () {});
   } catch (e) {
@@ -937,6 +975,8 @@ async function boot() {
   if (launchBtn) launchBtn.addEventListener("click", launch);
   var stopBtn = $("#stop-btn");
   if (stopBtn) stopBtn.addEventListener("click", stop);
+  var secondStop = $("#second-stop");
+  if (secondStop) secondStop.addEventListener("click", function () { stop("second"); });
   var search = $("#profile-search");
   if (search) search.addEventListener("input", renderProfileTable);
   var gpuField = $("#launch-cuda");

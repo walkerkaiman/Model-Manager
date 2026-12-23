@@ -64,11 +64,22 @@
           <span class="loaded-model-name" id="loaded-model-name"></span>
         </div>
 
+        <div class="loaded-model" id="second-slot" hidden>
+          <span class="loaded-model-label">Second model</span>
+          <span class="loaded-model-name" id="second-name"></span>
+          <span class="second-detail" id="second-detail"></span>
+          <button class="btn-mini btn-cancel" id="second-stop" type="button">Stop</button>
+        </div>
+
         <div class="launch-block">
           <div class="section-label">Launch a profile</div>
           <div class="launch-fields">
             <input type="text" id="launch-model" placeholder="HF repo or GGUF path" aria-label="Model">
             <input type="text" id="launch-cuda" placeholder="CUDA 0,1" aria-label="CUDA devices">
+            <select id="launch-slot" aria-label="Run as">
+              <option value="main">Main model</option>
+              <option value="second">Second model (runs beside the main one)</option>
+            </select>
             <select id="launch-task" hidden aria-label="Task mode">
               <option value="">Select task…</option>
             </select>

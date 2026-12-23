@@ -183,7 +183,7 @@ input, select { font-family: inherit; }
 }
 .editor-hint { margin: 0; font-size: 11px; line-height: 1.45; color: var(--text-faint); }
 
-input[type="text"], input[type="search"], select#launch-task {
+input[type="text"], input[type="search"], select#launch-task, select#launch-slot {
   width: 100%;
   background: var(--bg-inset);
   border: 1px solid var(--border-soft);
@@ -194,11 +194,11 @@ input[type="text"], input[type="search"], select#launch-task {
   outline: none;
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
-input[type="text"]:focus, input[type="search"]:focus, select#launch-task:focus {
+input[type="text"]:focus, input[type="search"]:focus, select#launch-task:focus, select#launch-slot:focus {
   border-color: var(--accent-purple);
   box-shadow: 0 0 0 3px rgba(124, 92, 252, 0.15);
 }
-select#launch-task option { background: var(--bg-card); color: var(--text-primary); }
+select#launch-task option, select#launch-slot option { background: var(--bg-card); color: var(--text-primary); }
 input::placeholder { color: var(--text-faint); }
 
 .cmd-preview {
@@ -312,6 +312,10 @@ a.btn-tool:hover { filter: brightness(1.2); }
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 14px; font-weight: 700; color: var(--text-strong, var(--text));
 }
+/* second model: same row, plus its address and its own Stop */
+#second-slot { flex-wrap: wrap; margin-bottom: 16px; }
+#second-slot[hidden] { display: none; }
+.second-detail { flex: 1; min-width: 0; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
 
 .gpu-stat { min-width: 0; }
 .gpu-stat-label {

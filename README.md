@@ -9,6 +9,7 @@ single source of truth (its profile).
 
 ```
 model_manager.py          core: profiles, VRAM estimate, GPU+KV strategy, launch/stop
+model_files.py            which GGUFs a model ref means, and the memory they need
 model_manager_cli.py      Typer CLI (mm / model_manager)
 model_manager_server.py   FastAPI web UI (serves the dashboard + JSON API)
 static/
@@ -27,42 +28,51 @@ scripts/
   <name>.sh               one canonical launch script per cached model
 ```
 
-## GPU + KV strategy
+## Two models at once
 
-`auto_assign_gpu()` picks the placement from live `nvidia-smi` free VRAM
-and a ctx-aware VRAM estimate (`estimate_model_vram()`): the model fits one
-card → single GPU; otherwise it splits across the two most-headroom cards
-(`--tensor-split 1,1`). When a profile explicitly sets `cuda_devices`, that
-choice is respected — `auto_assign_gpu()` only runs when `cuda_devices` is
-absent.
+There are two slots. **main** answers on `port` (8080), **second** on
+`second_port` (8090); both are set in `config/model_manager.yaml`. Each has its
+own PID, state and log files, so they start, stop and switch independently.
+
+- Dashboard: pick *Second model* under Launch. CLI: `--slot second`.
+  API: `"slot": "second"` on `/api/launch` + `/api/switch`, `?slot=second` on
+  `/api/stop` + `/api/logs`. Leaving it out always means main.
+- `GET /api/status` describes main at the top level and both under `slots`.
+- A launch is refused when the other model leaves too little room on the chosen
+  card (llama.cpp would quietly run on the CPU instead).
+- Strata only runs as main, and needs its cards to itself.
+
+## GPU + memory
+
+A profile's `cuda_devices` pins its cards. Without one, `auto_assign_gpu()`
+takes the card with the most free memory, or both if one is too small.
 
 The dashboard's GPU field (`cuda_devices` on `/api/launch` + `/api/switch`,
 `--cuda` on `serve`) overrides the profile for that launch only: `1`, `0,1`, or
 blank to auto-assign. It never rewrites the profile YAML. Unknown cards are
 refused. Strata rows take their GPUs from the Strata config instead.
 
-### VRAM estimate
+Estimates come from the model files (`model_files.py`): GPU weights (minus
+anything `-ot ...=CPU` keeps in RAM), vision and draft files, the KV cache worked
+out from the model's layer layout at the profile's context size and cache type,
+plus 2 GB of buffers. Before a model is downloaded its name is all there is to
+go on, so that guess is rough. For a running model the dashboard shows measured
+memory.
 
-`estimate_model_vram(model_id, ctx_size)` computes the expected VRAM as:
+The KV cache goes on the GPU; `--no-kv-offload` in a profile keeps it in RAM.
 
-  GGUF file size on disk + KV cache (scales with `ctx_size`) + 2 GB compute overhead
+## Process safety
 
-The KV cache term is derived from the model's parameter count, context
-length, and bytes-per-element — so a 27B model at 65K context correctly
-estimates ~36 GB (weights + ~16 GB KV), triggering dual-GPU assignment.
-Previously a flat 4 GB overhead was used regardless of context, which
-underestimated large-context models and caused OOM on single GPU.
-
-### KV cache offload
-
-All models launch with `--kv-offload` (GPU-first): llama.cpp keeps the KV
-cache on GPU when there is room and spills to host RAM only when VRAM is
-exhausted. This prevents OOM on dual-GPU when the model + KV cache exceeds
-available VRAM.
-
-An explicit `--kv-offload` or `--no-kv-offload` in a profile always wins —
-use `--no-kv-offload` to force KV onto the GPUs with no fallback (will OOM
-if it does not fit).
+- Models run in their own systemd scope, so restarting the dashboard leaves them
+  running, and an out-of-memory kill takes the model without the dashboard.
+- A process is only signalled when its PID *and* start time match the launch.
+- A switch checks the profile, task, engine and GPU room before it stops anything.
+- The server listens on 127.0.0.1 only. `MODEL_MANAGER_HOST=0.0.0.0` opens it to
+  the network. There is no login, and anyone who can reach it can run programs.
+- Requests sent by other websites are refused. If you reach the dashboard by a
+  name other than localhost, an IP or this machine's hostname, list it in
+  `MODEL_MANAGER_ALLOWED_HOSTS`.
+- Each launch keeps its own log in `logs/`, named after its profile (newest 30).
 
 ## Two llama.cpp builds
 
@@ -94,6 +104,7 @@ mm list                      # list profiles
 mm status                    # running state + health
 mm serve dagger-27b-q6   # launch a profile
 mm stop                      # stop it
+mm serve muse30b --slot second   # a second model beside it
 
 # Per-model scripts (deterministic, one per cached model)
 ./scripts/qwen3.8-27b-dflash2.sh
@@ -101,22 +112,10 @@ mm stop                      # stop it
 
 ## Web dashboard
 
-The FastAPI server serves a dark analytics dashboard (`static/`) plus the JSON
-API. Layout: profile sidebar → KPI row (profiles / total VRAM / VRAM in use /
-server) → live free-VRAM chart (one line per GPU) → server card (status,
-launch inputs, command preview) → per-GPU cards (VRAM/util/temp meters) →
-filterable profile table.
-
-Endpoints used by the dashboard:
-
-- `GET /api/gpus` — live `nvidia-smi` stats **plus** server-side free-VRAM
-  history (appended on every poll, capped), which feeds the chart
-- `GET /api/status`, `GET /api/profiles`, `GET /api/categories`
-- `POST /api/launch`, `POST /api/stop`
-
-The page polls `/api/gpus` + `/api/status` every 5 s. Dark/light theme toggle
-is persisted in `localStorage`; on narrow screens the sidebar becomes a
-hamburger-driven overlay.
+The FastAPI server serves the dashboard (`static/`) plus its JSON API: profile
+table, server card (both models, launch inputs, command preview) and per-GPU
+cards. It refreshes every 5 s while its tab is visible; one `nvidia-smi` reading
+is shared by every endpoint and tab.
 
 ### Hosted tools
 
@@ -135,20 +134,9 @@ lists them with `available` + `reason`. Unavailable tools vanish from the topbar
 
 ```
 uv pip install --python .venv/bin/python httpx pytest   # once
-.venv/bin/python -m pytest tests/ -q                    # 23 tests:
-                                                         #   test_server_api   (11)
-                                                         #   test_server_port   (3)
-                                                         #   test_vram_estimate (6)
-                                                         #   test_kv_offload    (3)
+.venv/bin/python -m pytest tests/ -q
 npm test                                                # frontend: vitest + jsdom (static/app.js)
 ```
-
-`test_vram_estimate.py` — ctx-aware VRAM estimate + GPU auto-assignment:
-scales with context, 27B@65K exceeds single-GPU, 7B@65K fits single-GPU,
-explicit `cuda_devices` respected.
-
-`test_kv_offload.py` — KV offload strategy: dual-GPU allows spill
-(GPU-first), single-GPU allows spill, explicit `--no-kv-offload` wins.
 
 ## Regenerating the param registry
 

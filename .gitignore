@@ -8,8 +8,8 @@ __pycache__/
 .ruff_cache/
 
 # Runtime state (created at launch, never source)
-.llama-server-pid
-.llama-server.log
+.llama-server*
+.model-manager.lock
 
 # JS tooling
 node_modules/
@@ -22,7 +22,6 @@ node_modules/
 
 # Backups / runtime state
 *.bak*
-.llama-server-state.json
 
 # rotated per-launch serve logs
 logs/
