@@ -834,9 +834,12 @@ async function launch() {
     var body = {
       profile: state.selectedProfile || null,
       model: state.selectedProfile ? undefined : model,
-      extra_params: state.selectedProfile ? Object.assign({}, (p && p.params) || {}) : {},
+      // base + task merged: the backend applies these on top of the task lane
+      extra_params: (state.selectedProfile && effectiveParams()) || {},
       dflash2: !!(p && p.dflash2),
       task: state.selectedProfile ? (state.selectedTask || undefined) : undefined,
+      // GPU choice for this launch; blank = auto-assign (as the preview shows).
+      cuda_devices: (($("#launch-cuda") || {}).value || "").trim(),
     };
     // A serve is already holding the port: go through the atomic switch
     // endpoint, which stops the running model FOR REAL (process reaped, port

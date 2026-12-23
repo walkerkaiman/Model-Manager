@@ -156,6 +156,8 @@ class LaunchRequest(BaseModel):
     # Task mode name (e.g. "coding") — resolved against the profile's
     # `tasks:` section. Required when the profile declares tasks.
     task: Optional[str] = None
+    # GPU choice for this launch: "1" / "0,1"; "" = auto-assign; omitted = profile pin.
+    cuda_devices: Optional[str] = None
 
 
 class CreateProfileRequest(BaseModel):
@@ -604,6 +606,7 @@ async def launch(req: LaunchRequest):
             extra_params=req.extra_params,
             dflash2=req.dflash2,
             task=req.task,
+            cuda_devices=req.cuda_devices,
         )
         pid = proc.pid if proc else None
         return {"status": "launched", "pid": pid}
@@ -637,6 +640,7 @@ async def switch(req: LaunchRequest):
             extra_params=req.extra_params,
             dflash2=req.dflash2,
             task=req.task,
+            cuda_devices=req.cuda_devices,
         )
         pid = proc.pid if proc else None
         return {"status": "launched", "pid": pid, "stopped_previous": stopped}

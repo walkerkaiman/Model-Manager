@@ -36,6 +36,11 @@ card → single GPU; otherwise it splits across the two most-headroom cards
 choice is respected — `auto_assign_gpu()` only runs when `cuda_devices` is
 absent.
 
+The dashboard's GPU field (`cuda_devices` on `/api/launch` + `/api/switch`,
+`--cuda` on `serve`) overrides the profile for that launch only: `1`, `0,1`, or
+blank to auto-assign. It never rewrites the profile YAML. Unknown cards are
+refused. Strata rows take their GPUs from the Strata config instead.
+
 ### VRAM estimate
 
 `estimate_model_vram(model_id, ctx_size)` computes the expected VRAM as:

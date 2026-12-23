@@ -366,7 +366,7 @@ def _stub_launch(monkeypatch):
     captured = {}
 
     def fake_launch(self, profile_name=None, model=None, extra_params=None,
-                    dflash2=False, background=True, task=None):
+                    dflash2=False, background=True, task=None, cuda_devices=None):
         captured["task"] = task
         captured["profile"] = profile_name
         return None

@@ -222,7 +222,11 @@ def serve(
             extra_params=extra_params,
             dflash2=dflash2 or bool(getattr(p, "dflash2", False)),
             task=task,
+            cuda_devices=cuda_list,
         )
+    except ValueError as e:
+        typer.secho(f"Refusing to launch: {e}", fg="red", err=True)
+        raise typer.Exit(1)
     except PortBusyError as e:
         # Port held by a live serve we couldn't adopt/stop — launching would
         # stack a second model onto the same slot (2026-11-22 incident).

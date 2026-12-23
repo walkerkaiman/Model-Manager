@@ -364,6 +364,37 @@ def auto_assign_gpu(vram_gb: float) -> tuple[list[str], Optional[str]]:
     return [str(best_idx)], None
 
 
+def parse_cuda_devices(value) -> Optional[list[str]]:
+    """Normalize "1" / "0,1" / ["1"] to a card list; blank -> None (auto-assign).
+
+    Raises ValueError for anything that isn't an installed card: CUDA silently
+    hides unknown indices, so a typo would load the whole model on the CPU.
+    """
+    parts = value.split(",") if isinstance(value, str) else list(value or [])
+    devices = [str(p).strip() for p in parts if str(p).strip()]
+    if not devices:
+        return None
+    if not all(d.isdigit() for d in devices) or len(set(devices)) != len(devices):
+        raise ValueError(f"Invalid GPU selection {value!r}: use card numbers like '1' or '0,1'")
+    installed = [str(g["index"]) for g in query_gpus()]
+    missing = [d for d in devices if d not in installed]
+    if installed and missing:  # nvidia-smi unavailable -> can't check, trust the caller
+        raise ValueError(f"No such GPU: {', '.join(missing)} (installed: {', '.join(installed)})")
+    return devices
+
+
+def apply_cuda_override(profile: "ModelProfile", value) -> None:
+    """Apply a per-launch GPU choice: None keeps the profile's pin, blank means auto."""
+    if value is None:
+        return
+    devices = parse_cuda_devices(value)
+    if profile.engine == "strata":
+        if devices:
+            raise ValueError("Strata profiles take their GPUs from the Strata config, not the GPU field")
+        return
+    profile.cuda_devices = devices
+
+
 # -- KV cache strategy --------------------------------------------------------
 # Flags that control KV-cache offloading to host RAM. Handled out-of-band in
 # to_command (emitted as bare flags) because this llama build rejects the
@@ -1042,6 +1073,10 @@ class ModelProfile:
             if addon is not None:
                 inject = dict(dflash_spec_params())
                 inject["--spec-draft-hf"] = addon["draft_hf"]
+                # The registry assumes two cards. A single visible card is
+                # always CUDA0 to the process, whichever physical card it is.
+                if len(self.cuda_devices or []) == 1 and "--spec-draft-device" in inject:
+                    inject["--spec-draft-device"] = "CUDA0"
                 for flag, value in inject.items():
                     if flag not in self.params:
                         cmd.extend([flag, str(value)])
@@ -1092,6 +1127,9 @@ class ModelProfile:
         env = {k: v for k, v in os.environ.items() if not str(k).startswith("LD_LIBRARY")}
         if self.cuda_devices:
             env["CUDA_VISIBLE_DEVICES"] = ",".join(self.cuda_devices)
+            # Number cards like nvidia-smi (and the dashboard) does; CUDA's
+            # default order is fastest-first.
+            env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
         if use_dflash:
             # DFlash2 launch env (flash-attention enablement etc.) — registry-driven.
             env.update(dflash_spec_env())
@@ -2012,6 +2050,7 @@ class ModelManager:
         dflash2: bool = False,
         background: bool = True,
         task: Optional[str] = None,
+        cuda_devices: "str | list[str] | None" = None,
     ) -> Optional[subprocess.Popen]:
         """Launch a llama serve instance.
 
@@ -2019,6 +2058,8 @@ class ModelManager:
         pins cuda_devices): fits one card's free VRAM → that card; otherwise
         both cards via CUDA_VISIBLE_DEVICES, with NO --tensor-split (llama's
         memory fitter places layers; a pinned split disables it).
+        *cuda_devices* overrides the pin for this launch only ("1", "0,1");
+        "" ignores the pin and auto-assigns, None keeps it.
 
         *task* selects a task mode from the profile's `tasks:` section —
         its raw llama.cpp flags merge on top of the base params. Profiles
@@ -2044,6 +2085,8 @@ class ModelManager:
             )
         else:
             raise ValueError("Either profile_name or model must be specified")
+
+        apply_cuda_override(profile, cuda_devices)
 
         # Task mode: resolve + merge the task's raw flags on top of base
         # params. Raises ValueError on unknown/missing task (→ HTTP 400).
@@ -2336,6 +2379,7 @@ class ModelManager:
         extra_params: Optional[dict[str, Any]] = None,
         dflash2: bool = False,
         task: Optional[str] = None,
+        cuda_devices: "str | list[str] | None" = None,
     ) -> tuple[bool, Optional[subprocess.Popen]]:
         """Atomically stop whatever holds the port, then launch the target.
 
@@ -2350,7 +2394,11 @@ class ModelManager:
         if not profile_name and not model:
             raise ValueError("Either profile_name or model must be specified")
         if profile_name:
-            self.load_profile(profile_name).task_params(task)  # raises ValueError early
+            target = self.load_profile(profile_name)
+            target.task_params(task)  # raises ValueError early
+            apply_cuda_override(target, cuda_devices)  # ditto
+        else:
+            parse_cuda_devices(cuda_devices)  # ditto
         stopped = self.stop()
         proc = self.launch(
             profile_name=profile_name,
@@ -2358,6 +2406,7 @@ class ModelManager:
             extra_params=extra_params,
             dflash2=dflash2,
             task=task,
+            cuda_devices=cuda_devices,
         )
         return stopped, proc
 
@@ -2370,13 +2419,15 @@ class ModelManager:
     ) -> Optional[subprocess.Popen]:
         """Restart the running instance.
 
-        With no profile/model given, relaunches what is running now (profile +
-        task from the launch snapshot). The profile/task pair is validated
+        With no profile/model given, relaunches what is running now (profile,
+        task and GPUs from the launch snapshot). The profile/task pair is validated
         BEFORE the old server is killed, so a bad task never leaves the port
         down (every shipped profile declares tasks and requires one).
         """
+        cuda_devices = None
         if not profile_name and not model:
             state = self._read_state() or {}
+            cuda_devices = state.get("cuda_devices") or None
             prev = state.get("profile")
             if prev and prev not in ("external", "inline"):
                 profile_name = prev
@@ -2394,6 +2445,7 @@ class ModelManager:
             model=model,
             extra_params=extra_params,
             task=task,
+            cuda_devices=cuda_devices,
         )
 
     # -- Shell script generation ------------------------------------------------

@@ -352,6 +352,21 @@ describe("launch and stop", () => {
     expect(document.querySelector("#status-toast").textContent).toContain("Launched");
   });
 
+  it.each([["1", false, "/api/launch"], ["", false, "/api/launch"], ["1", true, "/api/switch"]])(
+    "posts the GPU field %j (running=%s) to %s", async (gpu, running, path) => {
+      const a = await boot({
+        "/api/status": { ...FIXTURE_STATUS, running, profile: running ? "other" : null },
+        [`POST ${path}`]: async () => ({ status: "launched", pid: 777 }),
+      });
+      window.confirm = () => true;
+      a.selectProfile("qwen3.8-flash-next"); // saved pin: GPU 0
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      document.querySelector("#launch-cuda").value = gpu;
+      await a.launch();
+      const call = window.fetch.mock.calls.find(([u]) => String(u).includes(path));
+      expect(JSON.parse(call[1].body).cuda_devices).toBe(gpu);
+    });
+
   it("launch with no profile or model is blocked", async () => {
     const a = await boot({});
     await a.launch();
@@ -496,6 +511,20 @@ describe("task modes", () => {
     const body = JSON.parse(call[1].body);
     expect(body.profile).toBe("qwen3.8-27b-swift");
     expect(body.task).toBe("coding");
+  });
+
+  it("launch params let the picked task win over the base settings", async () => {
+    const a = await boot({ "POST /api/launch": async () => ({ status: "launched", pid: 777 }) });
+    a.selectProfile("qwen3.8-27b-swift");
+    await settle();
+    const p = a.getState().selectedProfileObj;
+    p.params = { "-c": "16384", "--temp": "1.0", "--reasoning": "on" };
+    p.tasks.coding = { "--temp": "0", "--reasoning": "off" };
+    pickTask("coding");
+    await a.launch();
+    const call = window.fetch.mock.calls.find(([u]) => String(u).includes("/api/launch"));
+    // the backend applies extra_params last, so these must already be merged
+    expect(JSON.parse(call[1].body).extra_params).toEqual({ "-c": "16384", "--temp": "0", "--reasoning": "off" });
   });
 
   it("launch for a no-tasks profile posts no task key", async () => {
