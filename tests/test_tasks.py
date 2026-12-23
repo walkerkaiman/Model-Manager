@@ -324,10 +324,12 @@ def test_retired_profiles_are_gone_from_disk():
     the IQ3_XXS Strata row was retired 2026-11-01 (IQ3_S is the keeper),
     qwen3.8-27b-swift was retired 2026-12-03 (superseded by the qwen4exp qwen35b
     row), and inkling-2-mini + ornith-1.5-35b were retired 2026-12-04 (owner
-    directive: inkling is a dead end; ornith's fast-lane role is qwen35b's)
+    directive: inkling is a dead end; ornith's fast-lane role is qwen35b's).
+    qwen3.8-27b-q4 was retired 2026-12-22 (owner directive: retire qwen 3.8 27b)
     — all with their weights deleted; none must resurface."""
     profile_dir = Path(__file__).resolve().parents[1] / "config" / "profiles"
     for name in ("qwen3.8-27b-dflash2", "qwen3.8-27b-turbo", "qwen3.8-27b-swift",
+                 "qwen3.8-27b-q4",
                  "qwen3.8-flash-next", "qwen3.8-flash-next-q4kxl",
                  "qwen3.8-flash-next-strata-q4", "qwen3.8-flash-next-strata-q4kxl",
                  "qwen3.8-flash-next-strata",
@@ -340,7 +342,7 @@ def test_retirement_kipped_no_survivor():
     and the IQ3_S Strata row must still load (IQ3_XXS was retired 2026-11-01)."""
     m = mm.ModelManager(config_dir=Path(__file__).resolve().parents[1] / "config")
     p = m.load_profile("qwen35b")  # raises if the file is gone
-    assert set(p.tasks.keys()) == {"coding", "philosophy", "toolcall"}
+    assert set(p.tasks.keys()) == {"reasoning-low", "reasoning-high", "reasoning-off"}
     sp = m.load_profile("qwen3.8-flash-next-strata-iq3s")
     assert sp.engine == "strata"
 
@@ -377,10 +379,10 @@ def _stub_launch(monkeypatch):
 def test_cli_serve_defaults_to_first_task(monkeypatch):
     captured = _stub_launch(monkeypatch)
     # Load a real shipped profile so the default-task resolution has a source
-    # (qwen35b declares tasks: coding + philosophy + toolcall).
+    # (qwen35b declares tasks: reasoning-low + reasoning-high + reasoning-off).
     result = _runner.invoke(cli.app, ["serve", "qwen35b"])
     assert result.exit_code == 0, result.output
-    assert captured["task"] == "coding"  # first declared task
+    assert captured["task"] == "reasoning-high"  # first declared task after alphabetical sort
 
 
 def test_cli_serve_explicit_task(monkeypatch):
