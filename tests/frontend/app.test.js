@@ -94,7 +94,7 @@ function loadApp() {
     booted +
       `;window.__app = {
         getState: () => state,
-        refreshAll, renderStatus, renderGpus,
+        refreshAll, poll, renderStatus, renderGpus,
         renderProfileTable, renderDownloadCell,
         selectProfile,
         launch, stop,
@@ -374,11 +374,45 @@ describe("launch and stop", () => {
     expect(document.querySelector("#status-toast").textContent).toContain("Select a profile");
   });
 
-  it("stop posts to /api/stop", async () => {
+  it.each([[true, 1], [false, 0]])("Stop asks first: confirm=%s sends %i request(s)", async (answer, sent) => {
     const a = await boot({ "POST /api/stop": () => ({ status: "stopped" }) });
-    window.confirm = () => false; // no force
+    window.confirm = () => answer;
     await a.stop();
-    expect(window.fetch.mock.calls.find(([u]) => String(u).includes("/api/stop"))).toBeTruthy();
+    expect(window.fetch.mock.calls.filter(([u]) => String(u).includes("/api/stop")).length).toBe(sent);
+  });
+
+  it("a row click selects once however long the tab has been open", async () => {
+    const a = await boot({});
+    for (let i = 0; i < 50; i++) await a.refreshAll();
+    window.fetch.mockClear();
+    document.querySelector('[data-profile="qwen3.8-flash-next"] td').click();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(window.fetch.mock.calls.filter(([u]) => String(u).includes("/api/profiles/")).length).toBe(1);
+  });
+
+  it("a late profile reply does not reset a GPU the user already typed", async () => {
+    const a = await boot({});
+    a.selectProfile("qwen3.8-flash-next"); // details still loading
+    const gpu = document.querySelector("#launch-cuda");
+    gpu.value = "1";
+    gpu.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(gpu.value).toBe("1");
+    a.selectProfile("qwen3.8-flash-next"); // picking a row again starts from the saved GPU
+    expect(gpu.value).toBe("0");
+  });
+
+  it("does not poll while the tab is hidden or a refresh is still running", async () => {
+    const a = await boot({});
+    let hidden = true;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+    window.fetch.mockClear();
+    await a.poll();
+    expect(window.fetch).not.toHaveBeenCalled();
+    hidden = false;
+    await Promise.all([a.poll(), a.poll()]);
+    expect(window.fetch.mock.calls.filter(([u]) => String(u) === "/api/status").length).toBe(1);
+    delete document.hidden;
   });
 });
 

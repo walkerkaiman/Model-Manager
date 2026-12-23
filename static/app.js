@@ -17,6 +17,7 @@ var state = {
   selectedProfile: null,
   selectedProfileObj: null,
   selectedTask: null,
+  gpuEdited: false,  // the user typed in the GPU field; don't refill it
   pollTimer: null,
   pollIntervalMs: 5000,
   theme: "dark",
@@ -305,7 +306,7 @@ async function loadInitial() {
   state.config = res[0];
   state.status = res[1];
   state.gpus = (res[2] && res[2].gpus) || [];
-  state.cpu = (res[6] && res[6].cpu) || [];
+  state.cpu = res[6] || null;
   state.profiles = ((res[3] && res[3].profiles) || []).filter(function (p) { return !p.error; });
   state.categories = (res[4] && res[4].categories) || [];
   state.downloads = res[5] || {};
@@ -331,6 +332,13 @@ async function refreshAll() {
     renderProfileTable();
     renderSubtitle();
   } catch (e) { /* transient — keep last good state */ }
+}
+
+// One refresh at a time, and none for a tab nobody is looking at.
+async function poll() {
+  if (document.hidden || state.polling) return;
+  state.polling = true;
+  try { await refreshAll(); } finally { state.polling = false; }
 }
 
 // ── renderers ────────────────────────────────────────────────────────────────
@@ -461,9 +469,7 @@ function renderProfileTable() {
     // divided across this profile's GPUs. Fall back to name-parsing only when
     // an older backend doesn't send the field yet.
     var est = (typeof p.vram_est_gb_per_gpu === "number") ? p.vram_est_gb_per_gpu : estimateFromName(p.model);
-    // KV cache for this profile's model at its own ctx size. A "0" means it
-    // spills to RAM (default); "off" = not pinned to GPU; a GB figure means
-    // --no-kv-offload keeps it on the cards.
+    // KV cache on the GPU at this profile's context size; 0 = --no-kv-offload keeps it in RAM.
     var kv = p.kv_cache_gb;
     var kvCell = (typeof kv === "number")
       ? (kv > 0 ? esc(fmtGb(kv)) : '<span class="tag tag-off">RAM</span>')
@@ -482,31 +488,17 @@ function renderProfileTable() {
       renderDownloadCell(p) +
       "</tr>";
   }).join("");
+}
 
-  // Delegate download/cancel/retry button clicks + row selection.
-  $("#profile-rows").addEventListener("click", function (e) {
-    var target = e.target;
-    if (target.classList.contains("btn-download")) {
-      e.stopPropagation();
-      startDownload(target.getAttribute("data-dl-model"));
-      return;
-    }
-    if (target.classList.contains("btn-cancel")) {
-      e.stopPropagation();
-      cancelDownload(target.getAttribute("data-dl-model"));
-      return;
-    }
-    if (target.classList.contains("btn-retry")) {
-      e.stopPropagation();
-      startDownload(target.getAttribute("data-dl-model"));
-      return;
-    }
-    // Row click → Select (but not when clicking download buttons).
-    var tr = target.closest("tr");
-    if (tr && !target.closest(".col-dl")) {
-      selectProfile(tr.getAttribute("data-profile"));
-    }
-  });
+// One delegated handler, wired once at boot: #profile-rows outlives every render.
+function onProfileTableClick(e) {
+  var target = e.target;
+  var model = target.getAttribute("data-dl-model");
+  if (target.classList.contains("btn-cancel")) return cancelDownload(model);
+  if (target.classList.contains("btn-download") || target.classList.contains("btn-retry")) return startDownload(model);
+  // Row click → Select (but not when clicking around the download cell).
+  var tr = target.closest("tr");
+  if (tr && !target.closest(".col-dl")) selectProfile(tr.getAttribute("data-profile"));
 }
 
 function renderStatus() {
@@ -637,7 +629,7 @@ function renderGpus() {
       kvLabel +
       (hasBreakdown && (weightsGb > 0.05 || otherGb > 0.05)
         ? '<div class="gpu-vram-sub" style="font-size:11px">' +
-            weightsGb.toFixed(1) + " GB weights" +
+            weightsGb.toFixed(1) + " GB weights + buffers" +
             (otherGb > 0.05 ? ' · ' + otherGb.toFixed(1) + " GB other" : "") +
           "</div>"
         : "") +
@@ -736,7 +728,7 @@ function fillLaunchCard() {
   refreshSettingsEditors();
   if (!p) return;
   if (model) model.value = p.model || "";
-  if (cuda) cuda.value = (p.cuda_devices || []).join(",");
+  if (cuda && !state.gpuEdited) cuda.value = (p.cuda_devices || []).join(",");
   if (summary) {
     var nParams = Object.keys(p.params || {}).length;
     summary.hidden = false;
@@ -757,6 +749,7 @@ function selectProfile(name) {
   state.selectedProfile = name;
   state.selectedProfileObj = p || { name: name, model: "", cuda_devices: [], params: {}, dflash2: false, tasks: {} };
   state.selectedTask = null;
+  state.gpuEdited = false;
   fillLaunchCard();
   renderProfileTable();
   updateCmdPreview();
@@ -872,12 +865,12 @@ async function launch() {
 }
 
 async function stop() {
+  var name = (state.status && state.status.profile) || "the model";
+  if (typeof window.confirm === "function" && !window.confirm("Stop " + name + "?")) return;
   var btn = $("#stop-btn");
   if (btn) btn.disabled = true;
-  var force = false;
   try {
-    if (typeof window.confirm === "function") force = !!window.confirm("Stop the server? (OK = force)");
-    var res = await apiPost("/api/stop" + (force ? "?force=true" : ""));
+    var res = await apiPost("/api/stop");
     showToast(res.status === "stopped" ? "Stopped" : "Not running", res.status === "stopped" ? "success" : "");
     refreshAll().catch(function () {});
   } catch (e) {
@@ -946,6 +939,10 @@ async function boot() {
   if (stopBtn) stopBtn.addEventListener("click", stop);
   var search = $("#profile-search");
   if (search) search.addEventListener("input", renderProfileTable);
+  var gpuField = $("#launch-cuda");
+  if (gpuField) gpuField.addEventListener("input", function () { state.gpuEdited = true; });
+  var rows = $("#profile-rows");
+  if (rows) rows.addEventListener("click", onProfileTableClick);
   [$("#launch-model"), $("#launch-cuda")].forEach(function (el) {
     if (el) el.addEventListener("input", updateCmdPreview);
   });
@@ -977,7 +974,8 @@ async function boot() {
   updateCmdPreview();
 
   if (state.pollTimer) clearInterval(state.pollTimer);
-  state.pollTimer = setInterval(refreshAll, state.pollIntervalMs);
+  state.pollTimer = setInterval(poll, state.pollIntervalMs);
+  document.addEventListener("visibilitychange", poll);  // catch up when the tab is shown again
 }
 
 boot();
