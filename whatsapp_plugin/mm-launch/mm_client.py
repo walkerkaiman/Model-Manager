@@ -104,6 +104,10 @@ def parse_command(text: str) -> Optional[Tuple[str, Optional[str]]]:
     return None
 
 
+# A model that ignores the polite signal takes up to ~35 s to stop for real.
+STOP_TIMEOUT_S = 60.0
+
+
 class MMClient:
     """Minimal stdlib HTTP client for the Model Manager FastAPI API."""
 
@@ -111,7 +115,7 @@ class MMClient:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
 
-    def _request(self, method, path, body=None):
+    def _request(self, method, path, body=None, timeout=None):
         """-> (payload, None) or (None, error_string). Never raises."""
         data = json.dumps(body).encode("utf-8") if body is not None else None
         req = urllib.request.Request(
@@ -119,7 +123,7 @@ class MMClient:
             headers={"Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
                 return json.loads(resp.read().decode("utf-8")), None
         except urllib.error.HTTPError as e:
             raw = e.read().decode("utf-8", "replace")
@@ -159,10 +163,11 @@ class MMClient:
         body = {"profile": profile}
         if task:
             body["task"] = task
-        return self._request("POST", "/api/switch", body)
+        return self._request("POST", "/api/switch", body, timeout=STOP_TIMEOUT_S)
 
     def stop(self, force=False):
-        return self._request("POST", "/api/stop" + ("?force=true" if force else ""))
+        return self._request("POST", "/api/stop" + ("?force=true" if force else ""),
+                             timeout=STOP_TIMEOUT_S)
 
     def logs(self, lines: int = 60):
         return self._request("GET", f"/api/logs?lines={int(lines)}")

@@ -273,14 +273,13 @@ def test_profile_endpoints_carry_kv_cache_gb(client, tmp_path, monkeypatch):
         "name": "kvprof",
         "model": "bartowski/Qwen3.8-27B-GGUF:Q5_K_L",
         "cuda_devices": ["0"],
-        "params": {"--ctx-size": "131072"},  # kv-offload default → 0 (RAM)
+        "--ctx-size": "131072",
     }))
     try:
         profiles = client.get("/api/profiles").json()["profiles"]
         kvprof = next(p for p in profiles if p["name"] == "kvprof")
-        assert "kv_cache_gb" in kvprof
-        # default kv-offload → KV spills to RAM → reported as 0
-        assert kvprof["kv_cache_gb"] == 0
+        assert kvprof["kv_cache_gb"] > 0  # on the GPU by default
+        assert kvprof["vram_est_gb_per_gpu"] > kvprof["kv_cache_gb"]
     finally:
         (profile_dir / "kvprof.yaml").unlink(missing_ok=True)
 

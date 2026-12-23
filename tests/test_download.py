@@ -89,7 +89,7 @@ def test_is_model_cached_local_path_missing():
     assert is_model_cached("/nonexistent/path/model.gguf") is False
 
 
-def test_is_model_cached_local_hf_ref_with_fake_cache(tmp_path, monkeypatch):
+def test_is_model_cached_local_hf_ref_with_fake_cache(tmp_path):
     """A repo with a real GGUF file in the fake HF hub cache is 'cached'."""
     cache_root = tmp_path / "hf_cache"
     hub = cache_root / "hub"
@@ -98,16 +98,7 @@ def test_is_model_cached_local_hf_ref_with_fake_cache(tmp_path, monkeypatch):
     snapshots.mkdir(parents=True)
     (snapshots / "model-Q4_K_M.gguf").write_bytes(b"x" * 5000)
 
-    # try_to_load_from_cache needs real HF cache metadata; with a fake cache
-    # it will raise EntryNotFoundError, so mock it to return the path.
-    monkeypatch.setattr(mm, "_HF_AVAILABLE", True, raising=False)
-    monkeypatch.setattr(
-        mm, "try_to_load_from_cache",
-        lambda repo, fn, cache_dir=None, repo_type=None, **kw: str(snapshots / fn) if (snapshots / fn).exists() else None,
-    )
-
     assert is_model_cached("org/repo:model-Q4_K_M.gguf", cache_root) is True
-    # quant-tag ref → falls back to _find_model_file which scans the dir
     assert is_model_cached("org/repo:Q4_K_M", cache_root) is True
     # Different filename → not cached
     assert is_model_cached("org/repo:other-model-Q4_K_M.gguf", cache_root) is False
@@ -203,20 +194,14 @@ def test_resolve_quant_tag(monkeypatch):
     assert files == ["model-Q8_0.gguf"]
 
 
-def test_resolve_bare_repo(monkeypatch):
-    """A bare repo ref downloads all GGUF files."""
-    fake_files = [
-        "model-Q4_K_M.gguf",
-        "model-Q8_0.gguf",
-        "mmproj-Q4_K_M.gguf",
-        "README.md",
-    ]
-    monkeypatch.setattr(mm, "HfApi", lambda: _FakeApi(fake_files))
-    files = resolve_download_files("org/repo")
-    assert "model-Q4_K_M.gguf" in files
-    assert "model-Q8_0.gguf" in files
-    assert "mmproj-Q4_K_M.gguf" not in files  # skipped
-    assert "README.md" not in files
+@pytest.mark.parametrize("files,want", [
+    (["model-Q8_0.gguf", "model-Q4_K_M.gguf", "mmproj-Q4_K_M.gguf", "README.md"], ["model-Q4_K_M.gguf"]),
+    (["model-Q8_0.gguf", "model-Q6_K.gguf"], ["model-Q6_K.gguf"]),
+])
+def test_resolve_bare_repo_takes_one_build(monkeypatch, files, want):
+    """No quant given: Q4_K_M, else the first build (llama.cpp's rule), never the whole repo."""
+    monkeypatch.setattr(mm, "HfApi", lambda: _FakeApi(files))
+    assert resolve_download_files("org/repo") == want
 
 
 def test_resolve_local_path_raises():

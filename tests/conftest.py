@@ -20,6 +20,8 @@ import pytest
 # kick it off — the suite hung on a live 18 GB pull the first time a shipped
 # profile wasn't in the local cache. Set before any test imports the server.
 os.environ.setdefault("MODEL_MANAGER_NO_PREFETCH", "1")
+# TestClient sends "Host: testserver"; the server only answers to known names.
+os.environ.setdefault("MODEL_MANAGER_ALLOWED_HOSTS", "testserver")
 # Hosted Mesh Studio mounts at server import: keep its session store off the
 # live runs/studio folder (its restart-recovery would touch real sessions).
 import tempfile  # noqa: E402
@@ -38,7 +40,10 @@ def _isolate_runtime_files(tmp_path, monkeypatch):
     import model_manager as mm_mod
     rt = tmp_path / "_runtime"
     rt.mkdir()
-    paths = {"pid_file": rt / ".llama-server-pid",
+    monkeypatch.setattr(mm_mod, "LOG_DIR", rt / "logs")
+    mm_mod._smi_cache.clear()  # GPU readings are shared for 2 s; not between tests
+    paths = {"log_dir": rt / "logs",
+             "pid_file": rt / ".llama-server-pid",
              "state_file": rt / ".llama-server-state.json",
              "log_file": rt / ".llama-server.log"}
     monkeypatch.setattr(mm_mod, "PID_FILE", paths["pid_file"])
@@ -67,6 +72,17 @@ def _no_external_servers(monkeypatch):
         return None
 
     monkeypatch.setattr(ModelManager, "_find_external_llama_server", _none)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _no_systemd_scopes(monkeypatch):
+    """Launch tests spawn plain children, not units in the user's systemd."""
+    from model_manager import ModelManager
+
+    if "_orig_scope_prefix" not in ModelManager.__dict__:
+        setattr(ModelManager, "_orig_scope_prefix", ModelManager.__dict__["_scope_prefix"])
+    monkeypatch.setattr(ModelManager, "_scope_prefix", lambda self: [])
     yield
 
 

@@ -21,10 +21,13 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import threading
@@ -32,21 +35,20 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, Any, Callable
-from uuid import uuid4
 
 import yaml
 
 try:  # huggingface_hub is needed for model downloads but optional at runtime
-    from huggingface_hub import HfApi, hf_hub_download, try_to_load_from_cache
+    from huggingface_hub import HfApi, hf_hub_download
     import tqdm as tqdm_lib
     _HF_AVAILABLE = True
 except ImportError:
     _HF_AVAILABLE = False
     HfApi: Any = None  # type: ignore[assignment]
     hf_hub_download: Any = None  # type: ignore[assignment]
-    try_to_load_from_cache: Any = None  # type: ignore[assignment]
     tqdm_lib: Any = None  # type: ignore[assignment]
 
+import model_files
 from llama_params import param_registry
 
 
@@ -101,32 +103,68 @@ def _estimate_kv_cache_gb(model_id: str, ctx_size: int) -> float:
 DUAL_GPU_THRESHOLD_GB: float = 23.0
 
 
+def _hub_dir(cache_dir: Optional[Path] = None) -> Path:
+    """The HF ``hub`` directory for a cache root (default ``~/.cache/huggingface``)."""
+    root = Path(cache_dir) if cache_dir else Path.home() / ".cache" / "huggingface"
+    return root if root.name == "hub" else root / "hub"
+
+
+def _cached_model_files(model_ref: str, cache_dir: Optional[Path] = None) -> list[Path]:
+    """Every local file *model_ref* needs (all shards), or [] unless complete."""
+    repo_id, filename, tag = parse_model_ref(model_ref)
+    if repo_id is None:
+        path = Path(model_ref)
+        return [path] if path.is_file() else []
+    return model_files.cached_files(repo_id, _hub_dir(cache_dir), filename, tag)
+
+
 def _find_model_file(model_id: str, cache_dir: Optional[Path] = None) -> Optional[Path]:
-    """Find a local GGUF file for *model_id* in the HF cache.
+    """The largest local GGUF belonging to *model_id*, or None."""
+    return max(_cached_model_files(model_id, cache_dir), key=lambda p: p.stat().st_size, default=None)
 
-    ``cache_dir`` is the HF cache *root* (defaults to ``~/.cache/huggingface``).
-    When None, the standard location is used. The ``hub`` sub-directory is
-    appended internally for the cache scan.
-    """
-    if cache_dir is None:
-        cache_dir = Path.home() / ".cache" / "huggingface" / "hub"
-    else:
-        cache_dir = Path(cache_dir)
-        if cache_dir.name != "hub":
-            cache_dir = cache_dir / "hub"
 
-    repo = model_id.split(":")[0] if ":" in model_id else model_id
-    # user/repo → models--user--repo (prefix match)
-    safe_prefix = f"models--{repo.replace('/', '--')}"
-    candidates = [d for d in cache_dir.glob(safe_prefix + "*") if d.is_dir()]
+def _ctx_size(params: dict) -> int:
+    raw = str(params.get("--ctx-size") or params.get("-c") or "").strip()
+    return int(raw) if raw.isdigit() else 8192
 
-    for repo_dir in candidates:
-        for gguf in sorted(repo_dir.rglob("*.gguf"), key=lambda p: -p.stat().st_size):
-            if "mmproj" in gguf.name.lower() or "mm-proj" in gguf.name.lower():
-                continue
-            if gguf.stat().st_size > 1_000:  # Real file, not a placeholder
-                return gguf
-    return None
+
+def _param(params: dict, *flags: str, default=None):
+    return next((params[f] for f in flags if params.get(f) not in (None, "")), default)
+
+
+def profile_kv_gb(model: str, params: dict) -> float:
+    """KV cache size (GB): from the model file's layer layout, else guessed from its name."""
+    files = _cached_model_files(model)
+    header = model_files.read_header(files[0]) if files else None
+    kv = model_files.kv_cache_gb(
+        header[0], _ctx_size(params),
+        _param(params, "-ctk", "--cache-type-k", default="f16"),
+        _param(params, "-ctv", "--cache-type-v", default="f16"),
+    ) if header else None
+    return _estimate_kv_cache_gb(model, _ctx_size(params)) if kv is None else kv
+
+
+def profile_weights_gb(model: str, params: dict) -> Optional[float]:
+    """Weights that land on the GPU (GB), or None when the files aren't on disk."""
+    files = _cached_model_files(model)
+    return model_files.gpu_weights_gb(files, _param(params, "-ot", "--override-tensor")) if files else None
+
+
+def estimate_profile_vram(profile: "ModelProfile") -> float:
+    """VRAM (GB) a profile needs with its own flags; -1 when it can't be told."""
+    params = profile.params
+    weights = profile_weights_gb(profile.model, params)
+    if weights is None:
+        return estimate_model_vram(profile.model, ctx_size=_ctx_size(params))
+    vision_off = (params.get("--no-mmproj") or params.get("--no-mmproj-offload")
+                  or str(params.get("--mmproj-device")).lower() == "none")
+    if not vision_off:
+        weights += model_files.mmproj_gb(_cached_model_files(profile.model))
+    addon = find_dflash_addon(profile.model) if profile.dflash2 else None
+    if addon:
+        weights += model_files.gpu_weights_gb(_cached_model_files(addon["draft_hf"]))
+    kv = 0.0 if _explicit_kv_offload(params) is False else profile_kv_gb(profile.model, params)
+    return weights + kv + GPU_OVERHEAD_GB
 
 
 def estimate_model_vram(model_id: str, ctx_size: int = 8192) -> float:
@@ -165,6 +203,26 @@ def estimate_model_vram(model_id: str, ctx_size: int = 8192) -> float:
     return vram_gb + kv_gb + GPU_OVERHEAD_GB
 
 
+_SMI_TTL_S = 2.0
+_smi_cache: dict[tuple, tuple[float, bytes]] = {}
+_smi_lock = threading.Lock()
+
+
+def _smi(*args: str, ttl: float = _SMI_TTL_S) -> bytes:
+    """nvidia-smi output, shared by everything that asks within *ttl* seconds.
+
+    One dashboard refresh hits several endpoints at once; without this each
+    starts its own nvidia-smi, per tab.
+    """
+    with _smi_lock:
+        hit = _smi_cache.get(args)
+        if hit and time.monotonic() - hit[0] < ttl:
+            return hit[1]
+        out = subprocess.check_output(["nvidia-smi", *args], stderr=subprocess.DEVNULL, timeout=10)
+        _smi_cache[args] = (time.monotonic(), out)
+        return out
+
+
 def _query_gpu_vram() -> list[tuple[int, float]]:
     """Return [(gpu_index, free_vram_gb)] for each available GPU."""
     try:
@@ -185,70 +243,123 @@ def _query_gpu_vram() -> list[tuple[int, float]]:
         return [(0, DUAL_GPU_THRESHOLD_GB), (1, DUAL_GPU_THRESHOLD_GB)]
 
 
+def _gpu_processes() -> list[tuple[str, int, float]]:
+    """[(card index, pid, GB)] for every compute process. Raises if nvidia-smi fails."""
+    index_of = {}
+    # Card <-> UUID never changes while we run.
+    for line in _smi("--query-gpu=index,uuid", "--format=csv,noheader", ttl=3600).decode().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) == 2:
+            index_of[parts[1]] = parts[0]
+    rows = []
+    for line in _smi("--query-compute-apps=gpu_uuid,pid,used_memory",
+                     "--format=csv,noheader,nounits").decode().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        try:
+            rows.append((index_of[parts[0]], int(parts[1]), float(parts[2]) / 1024.0))
+        except (KeyError, ValueError, IndexError):
+            continue
+    return rows
+
+
 def query_gpu_memory_breakdown() -> dict:
     """Per-GPU VRAM split from nvidia-smi compute-apps, by card index.
 
     Returns {gpu_index_str: {"model_gb": float, "system_gb": float}} where
-    model_gb is memory held by llama-server processes (weights + KV — the KV
-    part is separated downstream from the ctx estimate) and system_gb is
+    model_gb is memory held by llama-server processes and system_gb is
     everything else on that card (desktop, browsers, other apps).
 
     Returns {} when nvidia-smi / the compute-apps query fails.
     """
-    def _pid_is_llama(pid_s: str) -> bool:
-        try:
-            with open(f"/proc/{pid_s}/cmdline", "rb") as f:
-                cmdline = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
-        except (OSError, IOError):
-            return False
-        for a in cmdline:
-            base = os.path.basename(a)
-            # direct exec (argv[0] is the binary), and bash -c scripts that
-            # invoke it by name
-            if "llama-server" in base or ("llama-server --port" in a):
-                return True
-        return False
+    def _pid_is_llama(pid: int) -> bool:
+        # direct exec (argv[0] is the binary), and bash -c scripts that invoke it by name
+        return any("llama-server" in os.path.basename(a) or "llama-server --port" in a
+                   for a in _cmdline(pid))
 
     try:
-        idx_by_uuid = {}
-        out2 = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=index,uuid", "--format=csv,noheader"],
-            stderr=subprocess.DEVNULL, timeout=10,
-        )
-        for line in out2.decode().strip().splitlines():
-            parts = [p.strip() for p in line.split(",")]
-            if len(parts) == 2:
-                idx_by_uuid[parts[1]] = int(parts[0])
-
-        apps_out = subprocess.check_output(
-            ["nvidia-smi",
-             "--query-compute-apps=gpu_uuid,pid,used_memory",
-             "--format=csv,noheader,nounits"],
-            stderr=subprocess.DEVNULL, timeout=10,
-        )
+        processes = _gpu_processes()
     except (subprocess.SubprocessError, FileNotFoundError):
         return {}
-
     result: dict = {}
-    for line in apps_out.decode().strip().splitlines():
-        parts = [p.strip() for p in line.split(",")]
-        if len(parts) != 3:
-            continue
-        uuid_s, pid_s, mem_s = parts[0], parts[1], parts[2]
-        gpu_idx = idx_by_uuid.get(uuid_s)
-        if gpu_idx is None:
-            continue
-        try:
-            mb = float(mem_s)
-        except ValueError:
-            continue
-        key = str(gpu_idx)
-        slot = result.setdefault(key, {"model_gb": 0.0, "system_gb": 0.0})
-        if _pid_is_llama(pid_s):
-            slot["model_gb"] += mb / 1024.0
-        else:
-            slot["system_gb"] += mb / 1024.0
+    for card, pid, gb in processes:
+        slot = result.setdefault(card, {"model_gb": 0.0, "system_gb": 0.0})
+        slot["model_gb" if _pid_is_llama(pid) else "system_gb"] += gb
     return result
+
+
+# -- /proc helpers -------------------------------------------------------------
+
+def _cmdline(pid: int) -> list[str]:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+    except OSError:
+        return []
+
+
+def _proc_stat(pid: int) -> list[str]:
+    """/proc/<pid>/stat fields from `state` on ([] if gone). comm may hold spaces/parens."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return []
+
+
+def _start_ticks(pid: int) -> Optional[int]:
+    """When the process started, in ticks since boot. With the PID this names one
+    process for good; PIDs alone get reused."""
+    stat = _proc_stat(pid)
+    return int(stat[19]) if len(stat) > 19 else None
+
+
+def _in_tree(pid: int, root: int) -> bool:
+    """True when *pid* is *root* or one of its descendants."""
+    while pid > 1:
+        if pid == root:
+            return True
+        stat = _proc_stat(pid)
+        pid = int(stat[1]) if len(stat) > 1 else 0
+    return False
+
+
+# -- one start/stop at a time --------------------------------------------------
+
+_op_rlock = threading.RLock()
+_op_depth = 0
+_op_file = None
+
+
+@contextlib.contextmanager
+def op_lock(directory: Path, blocking: bool = True):
+    """Hold the start/stop lock, across threads and across processes (CLI + dashboard).
+
+    Yields whether it was acquired (always True when blocking). Re-entrant.
+    """
+    global _op_depth, _op_file
+    if not _op_rlock.acquire(blocking=blocking):
+        yield False
+        return
+    try:
+        if _op_depth == 0:
+            handle = open(Path(directory) / ".model-manager.lock", "a")
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            except BlockingIOError:
+                handle.close()
+                yield False
+                return
+            _op_file = handle
+        _op_depth += 1
+        try:
+            yield True
+        finally:
+            _op_depth -= 1
+            if _op_depth == 0:
+                _op_file.close()  # closing drops the flock
+                _op_file = None
+    finally:
+        _op_rlock.release()
 
 
 # Programmed thermal-shutdown temperature (nvidia-smi "GPU Shutdown Temp")
@@ -272,10 +383,7 @@ def gpu_shutdown_temps() -> dict:
         return _SHUTDOWN_TEMP_CACHE
     temps: dict = {}
     try:
-        out = subprocess.check_output(
-            ["nvidia-smi", "-q", "-d", "TEMPERATURE"],
-            stderr=subprocess.DEVNULL, timeout=10,
-        ).decode()
+        out = _smi("-q", "-d", "TEMPERATURE").decode()
     except (subprocess.SubprocessError, FileNotFoundError, ValueError):
         out = ""
     bus = None
@@ -305,12 +413,8 @@ def query_gpus() -> list[dict]:
     dashboard can render a degraded state instead of crashing.
     """
     try:
-        out = subprocess.check_output(
-            ["nvidia-smi",
-             "--query-gpu=index,name,memory.total,memory.free,utilization.gpu,temperature.gpu,pci.bus_id",
-             "--format=csv,noheader"],
-            stderr=subprocess.DEVNULL, timeout=10,
-        )
+        out = _smi("--query-gpu=index,name,memory.total,memory.free,utilization.gpu,temperature.gpu,pci.bus_id",
+                   "--format=csv,noheader")
     except (subprocess.SubprocessError, FileNotFoundError, ValueError):
         return []
 
@@ -405,9 +509,8 @@ KV_OFFLOAD_FLAGS = {"--kv-offload", "--no-kv-offload", "-kvo", "-nkvo"}
 def _explicit_kv_offload(params: dict) -> Optional[bool]:
     """Return KV-offload intent from explicit user flags, or None if absent.
 
-    All models spill the KV cache to RAM (--kv-offload). The only way out is
-    an explicit --no-kv-offload pinning KV onto the GPUs (will OOM if it
-    doesn't fit)."""
+    --kv-offload (the default) puts the KV cache on the GPU with its layers;
+    --no-kv-offload keeps it in RAM."""
     for flag, value in params.items():
         if flag in ("--no-kv-offload", "-nkvo"):
             return False
@@ -552,30 +655,19 @@ def resolve_download_files(model_ref: str) -> list[str]:
 
     api = HfApi()
 
-    if filename:
-        # Specific file requested (may be a shard). Expand all shards if sharded.
-        files = [filename]
-        shard_m = re.search(r"-\d{5}-of-\d{5}\.gguf$", filename)
-        if shard_m:
-            base = filename[: shard_m.start()]
-            all_files = api.list_repo_files(repo_id, repo_type="model")
-            shard_pat = re.compile(re.escape(base) + r"-\d{5}-of-\d{5}\.gguf$")
-            shards = sorted(f for f in all_files if shard_pat.match(f))
-            if len(shards) > 1:
-                files = shards
+    if filename and not re.search(r"-\d{5}-of-\d{5}\.gguf$", filename):
+        return [filename]
+    names = api.list_repo_files(repo_id, repo_type="model")
+    # No quant given: llama.cpp takes Q4_K_M, else the first build. Same here.
+    files = (model_files.select_gguf(names, filename, quant_tag) if filename or quant_tag
+             else model_files.select_gguf(names, tag="Q4_K_M") or model_files.select_gguf(names))
+    if files:
         return files
-
-    # Quant tag or bare repo — list and filter
-    all_files = api.list_repo_files(repo_id, repo_type="model")
-    gguf = [f for f in all_files if f.endswith(".gguf") and "mmproj" not in f.lower()]
-
-    if quant_tag:
-        matches = sorted(f for f in gguf if quant_tag.lower() in f.lower())
-        if matches:
-            return matches
-    if gguf:
-        return sorted(gguf)
-    raise RuntimeError(f"No GGUF files found in repo: {repo_id}")
+    builds = sorted({re.sub(r"(-\d{5}-of-\d{5})?\.gguf$", "", n.split("/")[-1])
+                     for n in names if n.endswith(".gguf") and "mmproj" not in n.lower()})
+    if not builds:
+        raise RuntimeError(f"No GGUF files found in repo: {repo_id}")
+    raise RuntimeError(f"{repo_id} has no {filename or quant_tag}. Available: {', '.join(builds)}")
 
 
 def _file_size_from_api(repo_id: str, filename: str) -> int:
@@ -622,41 +714,8 @@ def _make_progress_tqdm(on_progress: Callable[[int, int], None]):
 
 
 def is_model_cached(model_ref: str, cache_dir: Optional[Path] = None) -> bool:
-    """Check if *model_ref*'s GGUF file(s) are already in the HF cache (no network).
-
-    ``cache_dir`` is the HF cache *root* (e.g. ``~/.cache/huggingface``); the
-    ``hub`` sub-directory is resolved internally.
-
-    For a specific-file ref (``repo:file.gguf``) the individual file is verified
-    via ``huggingface_hub.try_to_load_from_cache``.  For quant-tag or bare-repo
-    refs the first GGUF found in the repo's cache dir (``_find_model_file``)
-    is considered sufficient.
-    """
-    repo_id, filename, _ = parse_model_ref(model_ref)
-    if repo_id is None:
-        return Path(model_ref).exists()  # local path — check filesystem
-
-    # Normalise to cache root → hub dir
-    if cache_dir is None:
-        cache_root = Path.home() / ".cache" / "huggingface"
-    else:
-        cache_root = Path(cache_dir)
-    hub_dir = cache_root / "hub" if cache_root.name != "hub" else cache_root
-
-    if filename and ".gguf" in filename:
-        if not _HF_AVAILABLE:
-            return _find_model_file(model_ref, hub_dir) is not None
-        try:
-            cached = try_to_load_from_cache(
-                repo_id, filename,
-                cache_dir=str(hub_dir),
-                repo_type="model",
-            )
-            return cached is not None
-        except Exception:
-            return _find_model_file(model_ref, hub_dir) is not None
-
-    return _find_model_file(model_ref, hub_dir) is not None
+    """True when every file *model_ref* needs (this quant, all shards) is on disk. No network."""
+    return bool(_cached_model_files(model_ref, cache_dir))
 
 
 def download_model(
@@ -681,11 +740,7 @@ def download_model(
         raise ValueError(f"Cannot download — not an HF reference: {model_ref}")
 
     # Normalise cache_dir → HF hub dir (hf_hub_download stores under cache_dir/models– –org–repo)
-    if cache_dir is None:
-        cache_root = Path.home() / ".cache" / "huggingface"
-    else:
-        cache_root = Path(cache_dir)
-    hub_dir = cache_root / "hub" if cache_root.name != "hub" else cache_root
+    hub_dir = _hub_dir(cache_dir)
 
     # Fetch per-file sizes for aggregate progress
     api = HfApi()
@@ -698,6 +753,12 @@ def download_model(
     except Exception:
         pass
     total_bytes = sum(file_sizes.get(f, 0) for f in files)
+
+    existing = next(p for p in (hub_dir, *hub_dir.parents) if p.exists())
+    free = shutil.disk_usage(existing).free
+    if total_bytes + DOWNLOAD_RESERVE_BYTES > free:
+        raise RuntimeError(f"Not enough disk space for {model_ref}: needs {total_bytes / 1e9:.0f} GB, "
+                           f"{free / 1e9:.0f} GB free (10 GB is kept spare)")
 
     downloaded_so_far = 0
     results: list[str] = []
@@ -746,39 +807,51 @@ STRAY_SWEEP_S = 10.0     # cap for killing surviving serve processes on the port
 PORT_FREE_WAIT_S = 10.0  # wait for the port to stop accepting connections
 
 
+DOWNLOAD_RESERVE_BYTES = 10 * 10 ** 9  # never fill the disk with a model
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """Replace *path* in one step: readers never see a half-written file."""
+    tmp = Path(f"{path}.tmp{os.getpid()}-{threading.get_ident()}")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
 class PortBusyError(RuntimeError):
     """The serve port is held by a live process — launching would stack a
     second server onto it (the double-load failure mode). Raised by
     launch(); the API maps it to 409 so no caller can race past it."""
 
 
-def rotate_launch_log(log_file, log_dir, profile_name: str, keep: int = 30) -> Optional[Path]:
-    """Archive the previous launch's log before a fresh launch truncates it.
+def open_launch_log(log_file, log_dir, profile_name: str, keep: int = 30):
+    """Open this launch's own log, named after its profile, and point *log_file* at it.
 
-    The 2026-11-21 inkling cutover death trace was lost because every launch
-    re-opened the single .llama-server.log in 'w' mode. Rotations land in
-    log_dir as launch-<UTC stamp>-<profile>.log, pruned to the newest `keep`.
-    Returns the archived path, or None when there was nothing to archive.
+    Every launch keeps its log (a crash trace must survive the next launch);
+    the newest *keep* stay in *log_dir*. *log_file* is a link to the current one.
     """
     log_file, log_dir = Path(log_file), Path(log_dir)
-    try:
-        if not log_file.exists() or log_file.stat().st_size == 0:
-            return None
-    except OSError:
-        return None
     log_dir.mkdir(parents=True, exist_ok=True)
-    safe = "".join(c if c.isalnum() or c in "-._" else "-" for c in str(profile_name))
-    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
-    micro = time.time_ns() % 1_000_000_000 // 1000
-    dest = log_dir / f"launch-{stamp}-{micro:06d}-{safe}.log"
-    log_file.replace(dest)
-    rotated = sorted(log_dir.glob("launch-*.log"))  # name sorts by UTC stamp
-    for old in rotated[:-keep] if keep > 0 else rotated:
-        try:
-            old.unlink()
-        except OSError:
-            pass
-    return dest
+
+    def path_for(name: str, at: float) -> Path:
+        safe = "".join(c if c.isalnum() or c in "-._" else "-" for c in str(name))
+        stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime(at))
+        return log_dir / f"launch-{stamp}-{int(at * 1e6) % 1_000_000:06d}-{safe}.log"
+
+    if log_file.exists() and not log_file.is_symlink() and log_file.stat().st_size:
+        # A plain file from before logs were links: keep it, but we can't name its model.
+        log_file.replace(path_for("previous", log_file.stat().st_mtime))
+    dest = path_for(profile_name, time.time())
+    handle = open(dest, "w", encoding="utf-8")
+    link = Path(f"{log_file}.new")
+    link.unlink(missing_ok=True)
+    link.symlink_to(dest)
+    os.replace(link, log_file)
+    # A second model may still be writing to an old log: never prune linked ones.
+    in_use = {p.resolve() for p in log_file.parent.glob(".llama-server*.log")} | {dest.resolve()}
+    for old in sorted(log_dir.glob("launch-*.log"))[:-keep]:
+        if old.resolve() not in in_use:
+            old.unlink(missing_ok=True)
+    return handle
 
 
 # -- Default config -----------------------------------------------------------
@@ -1085,13 +1158,13 @@ class ModelProfile:
         # --- KV cache strategy ---------------------------------------------
         # Emitted as a BARE flag. The registry boolean path would emit
         # '--kv-offload false', which this llama build rejects, so KV is
-        # handled out-of-band. Default: GPU-first with RAM spill; an explicit
-        # --no-kv-offload pins KV onto the GPUs (OOM risk if it doesn't fit).
+        # handled out-of-band. Default: KV on the GPU next to its layers;
+        # --no-kv-offload keeps the KV cache in RAM.
         kv = self.kv_offload
         if kv is None:
             kv = _explicit_kv_offload(self.params)
         if kv is None:
-            kv = True  # GPU-first, spill to RAM when VRAM fills
+            kv = True
         cmd.append("--no-kv-offload" if not kv else "--kv-offload")
 
         for flag, value in self.params.items():
@@ -1118,7 +1191,12 @@ class ModelProfile:
                     cmd.extend([flag, str(value)])
                 else:
                     enabled = (value is True) or (isinstance(value, str) and value.lower() not in ("false", "off", "no", "0"))
-                    cmd.append(flag if enabled else flag.replace("--", "--no-", 1))
+                    negated = flag.replace("--", "--no-", 1)
+                    if enabled:
+                        cmd.append(flag)
+                    elif negated in param.long_flags:
+                        cmd.append(negated)
+                    # else: no off form ("--no-mmproj: false") — leaving it out is off
 
         # Build env vars — start from a clean base: inherited shell profiles can
         # carry LD_LIBRARY_PATH entries that resolve this repo's libs to OLDER
@@ -1338,14 +1416,12 @@ class ModelManager:
                 raise KeyError(task)
             return task_pair[1], task_pair[0]
 
-        root_node = yaml.compose(source)
         target_node, task_key_node = target_node_for(source)
         pairs = {
             key_node.value: (key_node, value_node)
             for key_node, value_node in target_node.value
             if isinstance(key_node, yaml.ScalarNode)
         }
-        removals = {key for key, value in effective.items() if value is None}
         edits = []
         additions = {}
         newline = "\r\n" if "\r\n" in source else "\n"
@@ -1419,7 +1495,7 @@ class ModelManager:
                     raise ValueError(f"Failed to remove profile flag {key!r}")
             elif saved_target.get(key) != value:
                 raise ValueError(f"Failed to persist profile flag {key!r}")
-        path.write_text(text, encoding="utf-8")
+        _write_atomic(path, text)
         return True, saved_profile
 
     def update_strata_config_params(self, name: str, updated: dict, removed=None) -> tuple[bool, dict]:
@@ -1508,7 +1584,7 @@ class ModelManager:
 
         if changed:
             cfg["args"] = [tok for pair in pairs for tok in (pair[0], pair[1]) if tok is not None]
-            path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+            _write_atomic(path, json.dumps(cfg, indent=2) + "\n")
         return changed, strata_config_params(profile)
 
     def delete_profile(self, name: str) -> None:
@@ -1547,7 +1623,7 @@ class ModelManager:
 
     def _write_pid(self, pid: int) -> None:
         """Write the PID to the PID file."""
-        self.pid_file.write_text(str(pid))
+        _write_atomic(self.pid_file, str(pid))
 
     def _clear_pid(self) -> None:
         """Remove the PID file."""
@@ -1572,7 +1648,7 @@ class ModelManager:
     def _write_state(self, state: dict) -> None:
         """Write the launch snapshot (write-once semantics at launch time)."""
         try:
-            self.state_file.write_text(json.dumps(state, indent=2))
+            _write_atomic(self.state_file, json.dumps(state, indent=2))
         except IOError as e:
             print(f"  warning: could not write state file: {e}")
 
@@ -1679,6 +1755,14 @@ class ModelManager:
         Returns True when a new server was adopted; False otherwise. Safe to
         call repeatedly — once adopted, _has_live_managed() is True.
         """
+        if self._has_live_managed():
+            return False
+        # Mid-launch the files are half-written and the new server is already
+        # visible in /proc; a poll must not adopt it as "external".
+        with op_lock(self.pid_file.parent, blocking=False) as held:
+            return held and self._adopt_external_locked()
+
+    def _adopt_external_locked(self) -> bool:
         if self._has_live_managed():
             return False
 
@@ -1791,9 +1875,9 @@ class ModelManager:
         if not cuda_devices:
             cuda_devices = [str(g["index"]) for g in query_gpus()] or ["0"]
 
-        self._write_pid(pid)
         self._write_state({
             "pid": pid,
+            "start_ticks": _start_ticks(pid),
             "profile": "external",
             "task": None,
             "model": model_id,
@@ -1807,6 +1891,7 @@ class ModelManager:
             "params": {k: v for k, v in params.items() if k in raw_keys},
             "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         })
+        self._write_pid(pid)
         print(f"  Adopted externally launched llama-server (PID: {pid}, model: {model_id})")
         return True
 
@@ -1828,15 +1913,20 @@ class ModelManager:
         return None
 
     def is_running(self) -> bool:
-        """Check if a llama serve instance is currently running."""
+        """True while the process we launched (or adopted) is alive.
+
+        The PID file outlives a reboot and PIDs get reused, so the PID alone
+        proves nothing: the start time has to match, or, for launches recorded
+        without one, the process has to look like an engine.
+        """
         pid = self._read_pid()
-        if pid is None:
+        if pid is None or not self._pid_alive(pid):
             return False
-        try:
-            os.kill(pid, 0)  # signal 0 = check if process exists
-            return True
-        except (ProcessLookupError, PermissionError):
-            return False
+        state = self._read_state() or {}
+        if state.get("pid") == pid and state.get("start_ticks"):
+            return state["start_ticks"] == _start_ticks(pid)
+        args = _cmdline(pid)
+        return self._cmdline_is_llama_server(args) or self._cmdline_is_strata_server(args)
 
     def status(self) -> dict:
         """Get the current status of the running instance.
@@ -1851,19 +1941,8 @@ class ModelManager:
             self._adopt_external_if_present()
 
         pid = self._read_pid()
-        running = False
-        healthy = False
-
-        if pid is not None:
-            try:
-                os.kill(pid, 0)
-                running = True
-            except (ProcessLookupError, PermissionError):
-                running = False
-
-            # Check if port responds
-            if running:
-                healthy = self._check_port_responds()
+        running = pid is not None and self.is_running()
+        healthy = running and self._check_port_responds()
 
         # Launch snapshot — what the running server was started with.
         # Present only while the process it describes is alive; a PID
@@ -1890,76 +1969,64 @@ class ModelManager:
             "kv": self.running_kv_allocation() if running else None,
         }
 
+    def gpu_memory(self) -> dict[str, float]:
+        """Measured VRAM (GB) this model holds, by card index. {} when unknown."""
+        pid = self._read_pid()
+        used: dict[str, float] = {}
+        if pid is None or not self.is_running():
+            return used
+        try:
+            processes = _gpu_processes()
+        except (subprocess.SubprocessError, FileNotFoundError):
+            return used
+        for card, proc, gb in processes:
+            if _in_tree(proc, pid):
+                used[card] = used.get(card, 0.0) + gb
+        return used
+
     def running_kv_allocation(self) -> Optional[dict]:
-        """Estimate the KV-cache VRAM the running server allocated.
+        """KV-cache memory of the running model, by card.
 
-        Derived from the write-once launch snapshot (model + ctx size + the
-        GPUs it pinned + the resolved kv-offload intent). Returns None when
-        nothing is running or the snapshot is missing.
-
-        KV is *GPU-first*: it occupies free VRAM after the weights land,
-        and only the portion that doesn't fit spills to host RAM. So:
-
-            on_gpu_per_card = max(0, min(kv_total, free_after_weights_per_card))
-            ram_spilled      = max(0, kv_total - sum(on_gpu_per_card))
-
-        Where free_after_weights_per_card is read live from nvidia-smi, so
-        this tracks the real spill/fit as VRAM fills. When kv-offload is
-        explicitly disabled (--no-kv-offload) we still report the same
-        estimate — a GPU-first build can't be forced to pin KV, and the
-        estimate already reflects what lands on the cards.
+        Size comes from the model file (see profile_kv_gb), then gets checked
+        against the VRAM the process really holds: when that is less than
+        weights + KV, llama.cpp left part of the model in RAM, and the KV
+        cache is split in the same proportion. None when nothing is running or
+        for Strata, which lays out its own memory.
         """
-        # No live managed process: if an external server holds our port, adopt
-        # it first so the /api/gpus path also gets accurate per-card slices.
-        # (No-op when a live managed process exists — see _adopt_external_if_present.)
+        # An external server on our port counts too, so /api/gpus sees it.
         if not self.is_running():
             self._adopt_external_if_present()
-
         if not self.is_running():
             return None
         state = self._read_state()
-        if not state:
-            return None
-        # Strata manages its own GPU/RAM layout — llama.cpp arch-table KV math
-        # would be a wrong number, so report nothing rather than nonsense.
-        if str(state.get("engine") or "llama") == "strata":
+        if not state or str(state.get("engine") or "llama") == "strata" or not state.get("model"):
             return None
 
-        params = state.get("params") or {}
-        model = state.get("model")
-        if not model:
-            return None
+        params, model = state.get("params") or {}, state["model"]
+        kv_total = profile_kv_gb(model, params)
+        weights = profile_weights_gb(model, params) or 0.0
+        cards = [str(d) for d in (state.get("cuda_devices") or [])] \
+            or [str(g["index"]) for g in query_gpus()] or ["0"]
+        measured = self.gpu_memory()
+        held = sum(measured.values())
 
-        raw_ctx = str(params.get("--ctx-size") or params.get("-c") or "").strip()
-        ctx_size = int(raw_ctx) if raw_ctx.isdigit() else 8192
-
-        kv_total = _estimate_kv_cache_gb(model, ctx_size=ctx_size)
-
-        cuda_devices = [str(d) for d in (state.get("cuda_devices") or [])]
-        if not cuda_devices:
-            cuda_devices = [str(g["index"]) for g in query_gpus()] or ["0"]
-
-        # Live free VRAM per pinned card (to check KV fit / spill).
-        gpus = query_gpus()
-        free_by_index = {str(g["index"]): g["free_gb"] for g in gpus}
-        total_by_index = {str(g["index"]): g["total_gb"] for g in gpus}
-
-        on_gpu = {}
-        for idx in cuda_devices:
-            cap = (free_by_index.get(idx) or 0.0)
-            on_gpu[idx] = max(0.0, min(kv_total, cap))
-
-        on_gpu_total = sum(on_gpu.values())
-        ram_spilled = max(0.0, kv_total - on_gpu_total)
-
+        if _explicit_kv_offload(params) is False:
+            on_gpu = 0.0
+        elif held and kv_total + weights:
+            on_gpu = kv_total * min(1.0, held / (kv_total + weights))
+        else:
+            on_gpu = kv_total
+        per_gpu = {c: on_gpu * (measured.get(c, 0.0) / held if held else 1 / len(cards))
+                   for c in dict.fromkeys([*cards, *measured])}
+        total, shown = round(kv_total, 2), round(on_gpu, 2)
         return {
             "model": model,
-            "ctx_size": ctx_size,
-            "kv_total_gb": round(kv_total, 2),
-            "kv_on_gpu_gb": round(on_gpu_total, 2),
-            "kv_ram_gb": round(ram_spilled, 2),
-            "per_gpu_gb": {idx: round(on_gpu.get(idx, 0.0), 2) for idx in cuda_devices},
-            "pinned_gpus": cuda_devices,
+            "ctx_size": _ctx_size(params),
+            "kv_total_gb": total,
+            "kv_on_gpu_gb": shown,
+            "kv_ram_gb": round(total - shown, 2),
+            "per_gpu_gb": {c: round(gb, 2) for c, gb in per_gpu.items()},
+            "pinned_gpus": cards,
         }
 
     def _check_port_responds(self, timeout: float = 2.0) -> bool:
@@ -2018,14 +2085,7 @@ class ModelManager:
             os.kill(pid, 0)
         except (ProcessLookupError, PermissionError):
             return False
-        try:
-            with open(f"/proc/{pid}/stat") as f:
-                # comm may contain spaces/parens: state is the field after
-                # the LAST ')'.
-                state = f.read().rsplit(")", 1)[1].split()[0]
-        except (OSError, IndexError):
-            return False
-        return state != "Z"
+        return _proc_stat(pid)[:1] not in ([], ["Z"])
 
     def _wait_pid_gone(self, pid: int, timeout: float) -> bool:
         """Poll until the process dies (or is reaped) or the budget runs out.
@@ -2066,14 +2126,11 @@ class ModelManager:
         with a tasks: section REQUIRE a task (ValueError otherwise); a task
         on a profile without one is also a ValueError (symmetric contract).
         """
-        # Adopt an out-of-band server first — otherwise we'd report "not
-        # running" and double-launch on top of the port it already holds.
-        self._adopt_external_if_present()
-        if self.is_running():
-            pid = self._read_pid()
-            print(f"llama serve is already running (PID: {pid})")
-            return None
+        with op_lock(self.pid_file.parent):
+            return self._launch_locked(profile_name, model, extra_params, dflash2, background, task, cuda_devices)
 
+    def _resolve(self, profile_name, model, extra_params, dflash2, task, cuda_devices) -> ModelProfile:
+        """The effective profile for a launch request. ValueError if it makes no sense."""
         # Build profile
         if profile_name:
             profile = self.load_profile(profile_name)
@@ -2099,6 +2156,24 @@ class ModelManager:
         # DFlash2 addon — enable when requested via API/CLI or saved on the profile
         if dflash2:
             profile.dflash2 = True
+        return profile
+
+    @staticmethod
+    def _require_engine(cmd: list[str]) -> None:
+        """The engine is started through systemd-run, which would hide a missing file."""
+        if not (shutil.which(cmd[0]) or Path(cmd[0]).is_file()):
+            raise FileNotFoundError(f"Engine not found: {cmd[0]}")
+
+    def _launch_locked(self, profile_name, model, extra_params, dflash2, background, task, cuda_devices):
+        # Adopt an out-of-band server first — otherwise we'd report "not
+        # running" and double-launch on top of the port it already holds.
+        self._adopt_external_if_present()
+        if self.is_running():
+            pid = self._read_pid()
+            print(f"llama serve is already running (PID: {pid})")
+            return None
+
+        profile = self._resolve(profile_name, model, extra_params, dflash2, task, cuda_devices)
 
         # --- Strata engine branch -------------------------------------------------
         # Everything below is llama.cpp launch strategy: VRAM estimation from HF GGUFs,
@@ -2115,17 +2190,11 @@ class ModelManager:
         # Auto GPU assignment based on model VRAM estimate.
         # If the profile explicitly sets cuda_devices, respect it — the user
         # knows which card(s) they want.  Only auto-assign when unset.
-        raw_ctx = str(profile.params.get("--ctx-size") or profile.params.get("-c") or "").strip()
-        ctx_size = int(raw_ctx) if raw_ctx.isdigit() else 8192
-        vram_gb = estimate_model_vram(profile.model, ctx_size=ctx_size)
+        vram_gb = estimate_profile_vram(profile)
 
         if profile.cuda_devices:
-            # Profile specified explicit GPU(s) — derive tensor-split from count
             cuda_list = profile.cuda_devices
-            if len(cuda_list) >= 2:
-                tensor_split = profile.params.get("--tensor-split", "1,1")
-            else:
-                tensor_split = None
+            if len(cuda_list) < 2:
                 profile.params.pop("--tensor-split", None)
         else:
             cuda_list, _split = auto_assign_gpu(vram_gb)
@@ -2137,22 +2206,18 @@ class ModelManager:
             if len(cuda_list) < 2:
                 profile.params.pop("--tensor-split", None)
 
-        # KV cache strategy: all models use --kv-offload (GPU-first, spill
-        # to RAM only when there isn't enough VRAM).  This prevents OOM on
-        # dual-GPU when the model + KV cache exceeds available VRAM, while
-        # still keeping KV on GPU when there's room.  An explicit user KV
-        # flag (--no-kv-offload or --kv-offload in profile params) wins.
+        # KV cache goes on the GPU unless the profile says --no-kv-offload.
         profile.kv_offload = _explicit_kv_offload(profile.params)
         if profile.kv_offload is None:
             profile.kv_offload = True
 
         if vram_gb > 0:
             print(f"  Estimated VRAM: {vram_gb:.1f} GB → GPU{'s' if len(cuda_list) > 1 else ''}: {','.join(cuda_list)}")
-        print(f"  KV cache: {'GPU-first (spill to RAM when needed)' if profile.kv_offload else 'pinned to GPU(s)'}")
+        print(f"  KV cache: {'GPU' if profile.kv_offload else 'RAM'}")
 
         if profile.dflash2 and find_dflash_addon(profile.model):
             print("  DFlash2 spec-draft addon: enabled")
-        elif dflash2 or profile.dflash2:
+        elif profile.dflash2:
             print("  DFlash2 requested but no draft repo registered for this model — launching without spec flags.")
 
         # Build command
@@ -2172,6 +2237,20 @@ class ModelManager:
         # Background — spawn and write PID
         return self._spawn(profile, task, cmd, env)
 
+    def _scope_prefix(self) -> list[str]:
+        """Run the model in its own systemd scope instead of the dashboard's service.
+
+        Inside the service, restarting the dashboard kills the model, and when
+        systemd-oomd picks the model it takes the dashboard with it. With
+        --scope systemd-run execs the command, so the PID stays the engine's.
+        [] when there is no user systemd: launch plainly.
+        """
+        runtime = os.environ.get("XDG_RUNTIME_DIR")
+        if not runtime or not (Path(runtime) / "bus").exists() or not shutil.which("systemd-run"):
+            return []
+        return ["systemd-run", "--user", "--scope", "--quiet", "--collect",
+                f"--unit=model-{self.port}-{time.time_ns()}", "--"]
+
     def _spawn(self, profile: "ModelProfile", task: Optional[str], cmd: list[str], env: dict[str, str]):
         """Spawn the launch command in its own session (killpg-safe stop) and record PID + state snapshot."""
         # Last gate before the port is touched: adoption already ran in
@@ -2181,22 +2260,20 @@ class ModelManager:
             raise PortBusyError(
                 f"port {self.port} is still bound by a live process — "
                 "refusing to launch a second server onto it")
-        archived = rotate_launch_log(self.log_file, self.log_dir, profile.name)
-        if archived:
-            print(f"  Previous launch log archived: {archived}")
-        log_f = open(self.log_file, "w", encoding="utf-8")
-        proc = subprocess.Popen(
-            cmd,
-            env=env,
-            stdout=log_f,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,  # detach from parent
-        )
+        self._require_engine(cmd)
+        with open_launch_log(self.log_file, self.log_dir, profile.name) as log_f:
+            proc = subprocess.Popen(
+                self._scope_prefix() + cmd,
+                env=env,
+                stdout=log_f,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,  # detach from parent
+            )
 
-        self._write_pid(proc.pid)
         self._write_state({
             "pid": proc.pid,
+            "start_ticks": _start_ticks(proc.pid),
             "profile": profile.name,
             "task": task,
             "model": profile.model,
@@ -2205,6 +2282,7 @@ class ModelManager:
             "params": {str(k): v for k, v in profile.params.items()},
             "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         })
+        self._write_pid(proc.pid)
         print(f"{getattr(profile, 'engine', 'llama')} server launched (PID: {proc.pid})")
         print(f"  Model: {profile.model}")
         print(f"  Host:  {self.host}")
@@ -2288,6 +2366,10 @@ class ModelManager:
         Returns:
             True if a process was stopped, False if nothing was running.
         """
+        with op_lock(self.pid_file.parent):
+            return self._stop_locked(force)
+
+    def _stop_locked(self, force: bool) -> bool:
         self._adopt_external_if_present()
 
         pid = self._read_pid()
@@ -2391,24 +2473,21 @@ class ModelManager:
 
         Returns (stopped_previous, proc).
         """
-        if not profile_name and not model:
-            raise ValueError("Either profile_name or model must be specified")
-        if profile_name:
-            target = self.load_profile(profile_name)
-            target.task_params(task)  # raises ValueError early
-            apply_cuda_override(target, cuda_devices)  # ditto
-        else:
-            parse_cuda_devices(cuda_devices)  # ditto
-        stopped = self.stop()
-        proc = self.launch(
-            profile_name=profile_name,
-            model=model,
-            extra_params=extra_params,
-            dflash2=dflash2,
-            task=task,
-            cuda_devices=cuda_devices,
-        )
-        return stopped, proc
+        with op_lock(self.pid_file.parent):
+            # Everything that can be wrong with the target is checked while the
+            # running model is still up.
+            target = self._resolve(profile_name, model, extra_params, dflash2, task, cuda_devices)
+            self._require_engine(target.to_command(self.llama_bin, self.host, self.port, self.dflash2_bin)[0])
+            stopped = self.stop()
+            proc = self.launch(
+                profile_name=profile_name,
+                model=model,
+                extra_params=extra_params,
+                dflash2=dflash2,
+                task=task,
+                cuda_devices=cuda_devices,
+            )
+            return stopped, proc
 
     def restart(
         self,

@@ -43,4 +43,4 @@ def test_main_launches_on_env_port(monkeypatch):
     model_manager_server.main()
 
     assert seen["port"] == 9322
-    assert seen["host"] == "0.0.0.0"
+    assert seen["host"] == "127.0.0.1"

@@ -209,7 +209,7 @@ def test_stop_strata_kills_child(tmp_path):
 
     mgr = mm.ModelManager(config_dir=tmp_path / "cfg")   # conftest isolates pid/state files
     mgr._write_pid(proc.pid)
-    mgr._write_state({"pid": proc.pid, "engine": "strata"})
+    mgr._write_state({"pid": proc.pid, "start_ticks": mm._start_ticks(proc.pid), "engine": "strata"})
 
     ok = mgr.stop()
     assert ok is True
@@ -225,7 +225,7 @@ def test_stop_strata_kills_child(tmp_path):
 def test_stop_llama_state_unchanged(tmp_path):
     proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
     mgr = mm.ModelManager(config_dir=tmp_path / "cfg")
-    mgr._write_pid(proc.pid); mgr._write_state({"pid": proc.pid})   # no engine key == llama (old states)
+    mgr._write_pid(proc.pid); mgr._write_state({"pid": proc.pid, "start_ticks": mm._start_ticks(proc.pid)})   # no engine key == llama (old states)
     assert mgr.stop() is True                                         # old path untouched
 
 
@@ -243,13 +243,13 @@ def test_status_reports_engine(tmp_path, monkeypatch):
     monkeypatch.setattr(mm.ModelManager, "_check_port_responds", lambda self: True)
 
     mgr._write_pid(live)
-    mgr._write_state({"pid": live, "model": "m", "engine": "strata"})
+    mgr._write_state({"pid": live, "start_ticks": mm._start_ticks(live), "model": "m", "engine": "strata"})
     st = mgr.status()
     assert st["running"] and st["engine"] == "strata"
     # llama.cpp KV arch estimation must not run for strata — None, never a wrong number
     assert st["kv"] is None
 
-    old_state = {"pid": live, "model": "org/repo"}   # pre-engine state file → llama
+    old_state = {"pid": live, "start_ticks": mm._start_ticks(live), "model": "org/repo"}   # pre-engine state file → llama
     mgr._write_state(old_state)
     monkeypatch.setattr(mm.ModelManager, "running_kv_allocation", lambda self: None)
     assert mgr.status()["engine"] == "llama"
@@ -259,7 +259,7 @@ def test_running_kv_allocation_none_for_strata(tmp_path, monkeypatch):
     mgr = mm.ModelManager(config_dir=tmp_path / "cfg")
     live = _live_pid()
     mgr._write_pid(live)
-    mgr._write_state({"pid": live, "model": "m", "engine": "strata"})
+    mgr._write_state({"pid": live, "start_ticks": mm._start_ticks(live), "model": "m", "engine": "strata"})
     assert mgr.running_kv_allocation() is None
 
 

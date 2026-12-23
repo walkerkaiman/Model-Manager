@@ -16,62 +16,39 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import model_manager as mm  # noqa: E402
 
 
-# -- rotate_launch_log unit ---------------------------------------------------
+# -- open_launch_log ----------------------------------------------------------
 
-def test_rotate_moves_nonempty_log(tmp_path):
-    log = tmp_path / "cur.log"
-    log.write_text("crash trace\n")
-    dest = mm.rotate_launch_log(log, tmp_path / "logs", "inkling-2-mini-q4kxl")
-    assert dest is not None and dest.exists()
-    assert dest.read_text() == "crash trace\n"
-    assert not log.exists()
-    assert "inkling-2-mini-q4kxl" in dest.name
+def _launch(tmp_path, name, text):
+    with mm.open_launch_log(tmp_path / ".llama-server.log", tmp_path / "logs", name) as f:
+        f.write(text)
 
 
-def test_rotate_noop_on_missing_or_empty(tmp_path):
-    assert mm.rotate_launch_log(tmp_path / "nope.log", tmp_path / "logs", "p") is None
-    empty = tmp_path / "cur.log"
-    empty.write_text("")
-    assert mm.rotate_launch_log(empty, tmp_path / "logs", "p") is None
-    assert empty.exists()  # untouched
+def test_every_launch_keeps_its_own_log(tmp_path):
+    _launch(tmp_path, "crashed-model", "crash trace\n")
+    _launch(tmp_path, "next model", "ok\n")
+    old, new = sorted((tmp_path / "logs").glob("launch-*.log"))
+    assert old.name.endswith("-crashed-model.log") and old.read_text() == "crash trace\n"
+    assert new.name.endswith("-next-model.log")
+    assert (tmp_path / ".llama-server.log").read_text() == "ok\n"  # link to the current one
 
 
-def test_rotate_prunes_to_keep(tmp_path):
-    log_dir = tmp_path / "logs"
-    log_dir.mkdir()
+def test_plain_log_from_an_older_version_is_kept(tmp_path):
+    (tmp_path / ".llama-server.log").write_text("OLD CRASH TRACE\n")
+    _launch(tmp_path, "p", "new\n")
+    kept = [f.read_text() for f in (tmp_path / "logs").glob("*-previous.log")]
+    assert kept == ["OLD CRASH TRACE\n"]
+
+
+def test_prunes_to_newest_but_never_a_log_in_use(tmp_path):
+    logs = tmp_path / "logs"
+    logs.mkdir()
     for i in range(35):
-        (log_dir / f"launch-2026{i:04d}-p.log").write_text("x")
-    log = tmp_path / "cur.log"
-    log.write_text("new\n")
-    dest = mm.rotate_launch_log(log, log_dir, "p", keep=30)
-    kept = list(log_dir.glob("launch-*.log"))
-    assert len(kept) == 30
-    assert dest in kept  # newest survives
-
-
-# -- _spawn rotation integration ----------------------------------------------
-
-class _FakeProfile:
-    name = "test-profile"
-    model = "some/model"
-    params = {}
-    cuda_devices = []
-
-
-def test_spawn_rotates_previous_log(tmp_path, monkeypatch):
-    mgr = mm.ModelManager()
-    monkeypatch.setattr(mgr, "pid_file", tmp_path / "pid")
-    monkeypatch.setattr(mgr, "state_file", tmp_path / "state.json")
-    mgr.log_file = tmp_path / "cur.log"
-    mgr.log_dir = tmp_path / "logs"
-    mgr.log_file.write_text("OLD CRASH TRACE\n")
-    proc = mgr._spawn(_FakeProfile(), None,
-                      [sys.executable, "-c", "print('hi')"], dict(os.environ))
-    proc.wait(timeout=10)
-    assert mgr.log_file.read_text() != "OLD CRASH TRACE\n"  # fresh file for new run
-    rotated = list(mgr.log_dir.glob("launch-*.log"))
-    assert len(rotated) == 1
-    assert rotated[0].read_text() == "OLD CRASH TRACE\n"
+        (logs / f"launch-2020{i:04d}-p.log").write_text("x")
+    (tmp_path / ".llama-server-second.log").symlink_to(logs / "launch-20200000-p.log")
+    _launch(tmp_path, "p", "new\n")
+    kept = {f.name for f in logs.glob("launch-*.log")}
+    assert len(kept) == 31 and "launch-20200000-p.log" in kept
+    assert (tmp_path / ".llama-server.log").read_text() == "new\n"
 
 
 # -- tail helpers on ModelManager ----------------------------------------------
