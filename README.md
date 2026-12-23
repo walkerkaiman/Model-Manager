@@ -9,6 +9,7 @@ single source of truth (its profile).
 
 ```
 model_manager.py          core: profiles, VRAM estimate, GPU+KV strategy, launch/stop
+launch_failures.py        why a model died, in one sentence
 model_files.py            which GGUFs a model ref means, and the memory they need
 model_manager_cli.py      Typer CLI (mm / model_manager)
 model_manager_server.py   FastAPI web UI (serves the dashboard + JSON API)
@@ -60,6 +61,28 @@ go on, so that guess is rough. For a running model the dashboard shows measured
 memory.
 
 The KV cache goes on the GPU; `--no-kv-offload` in a profile keeps it in RAM.
+
+## When a model fails
+
+The dashboard watches both models every 3 s, with or without a tab open
+(`ModelManager.check`). When one dies on its own it keeps the reason, taken from
+the log and exit code (`launch_failures.py`), and shows it with the log until you
+dismiss it, launch or stop. The CLI's `status` and the WhatsApp plugin say it too.
+
+- A switch whose new model never gets ready goes back to the one that worked.
+- A running model that crashes is started again once. If it dies again within
+  10 minutes it stays down.
+- Stopping it yourself (Stop, Ctrl+C, SIGTERM) or rebooting is not a crash.
+- `auto_recover: false` in `config/model_manager.yaml` turns this off.
+
+`GET /api/fit` says whether a launch fits right now. Once a setup has run fully on
+the GPU its measured memory replaces the estimate; changing anything but sampling
+goes back to the estimate. The dashboard warns before a launch that doesn't fit.
+
+## Saved defaults
+
+*Save task + GPU as default* writes `default_task` and `cuda_devices` to the
+profile. A launch that names no task (API, CLI, WhatsApp) then uses that one.
 
 ## Process safety
 

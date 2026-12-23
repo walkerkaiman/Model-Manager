@@ -331,6 +331,7 @@ async function refreshAll() {
     renderCpu();
     renderProfileTable();
     renderSubtitle();
+    scheduleFit();  // free memory moves
   } catch (e) { /* transient — keep last good state */ }
 }
 
@@ -507,6 +508,7 @@ function renderStatus() {
   if (!badge || !detail) return;
   var s = state.status;
   renderSecondModel();
+  renderFailures();
   // Persistent loaded-model row: always in sync with the live /api/status
   // snapshot, so it stays correct across page refreshes and reconnects.
   var lm = $("#loaded-model");
@@ -553,6 +555,52 @@ function slotStatus(slot) {
   var slots = (state.status && state.status.slots) || [];
   for (var i = 0; i < slots.length; i++) if (slots[i].slot === slot) return slots[i];
   return slot === "main" ? state.status : null;
+}
+
+// Models that died on their own, and what was brought back. Rebuilt only when
+// the news changes, so an opened log stays open across refreshes.
+function renderFailures() {
+  var box = $("#failure-notes");
+  if (!box) return;
+  var news = ["main", "second"].map(function (slot) {
+    return { slot: slot, failure: (slotStatus(slot) || {}).failure };
+  }).filter(function (n) { return n.failure; });
+  var key = JSON.stringify(news);
+  if (key === state.failureKey) return;
+  state.failureKey = key;
+  box.innerHTML = news.map(function (n) {
+    var f = n.failure;
+    var after = f.recovered
+      ? (f.recovered === f.profile ? "It was started again." : f.recovered + " is running again.")
+      : f.recover_error ? "Bringing the last model back failed too: " + f.recover_error : "";
+    return '<div class="failure-note">' +
+      "<strong>" + esc(f.profile + (f.phase === "running" ? " crashed" : " failed to load")) + "</strong>" +
+      "<p>" + esc(f.reason) + (after ? "<br>" + esc(after) : "") + "</p>" +
+      '<button class="btn-mini" type="button" data-failure-log="' + esc(f.log || "") + '">Show log</button> ' +
+      '<button class="btn-mini" type="button" data-failure-dismiss="' + n.slot + '">Dismiss</button>' +
+      '<pre class="cmd-preview" hidden></pre></div>';
+  }).join("");
+}
+
+async function onFailureClick(e) {
+  var log = e.target.getAttribute("data-failure-log");
+  var slot = e.target.getAttribute("data-failure-dismiss");
+  try {
+    if (log) {
+      var pre = e.target.parentNode.querySelector("pre");
+      if (pre.hidden) {
+        var res = await api("/api/logs/history/" + encodeURIComponent(log) + "?lines=60");
+        pre.textContent = (res.lines || []).join("\n") || "(empty log)";
+      }
+      pre.hidden = !pre.hidden;
+      e.target.textContent = pre.hidden ? "Show log" : "Hide log";
+    } else if (slot) {
+      await apiPost("/api/failure/dismiss?slot=" + slot);
+      refreshAll().catch(function () {});
+    }
+  } catch (err) {
+    showToast(err.message, "error");
+  }
 }
 
 function renderSecondModel() {
@@ -722,7 +770,8 @@ function fillTaskDropdown() {
   var names = (p && p.tasks) ? Object.keys(p.tasks) : [];
   sel.innerHTML = '<option value="">Select task…</option>' +
     names.map(function (n) {
-      return '<option value="' + esc(n) + '">' + esc(n.charAt(0).toUpperCase() + n.slice(1)) + "</option>";
+      return '<option value="' + esc(n) + '">' + esc(n.charAt(0).toUpperCase() + n.slice(1)) +
+        (n === p.default_task ? " (default)" : "") + "</option>";
     }).join("");
   sel.hidden = !names.length;
   sel.disabled = false;
@@ -755,6 +804,8 @@ function fillLaunchCard() {
   var summary = $("#profile-summary");
   fillTaskDropdown();
   refreshSettingsEditors();
+  var save = $("#save-defaults");
+  if (save) save.hidden = !p || !state.selectedProfile || p.engine === "strata";
   if (!p) return;
   if (model) model.value = p.model || "";
   // Strata's port is fixed in its own config, so it can only be the main model.
@@ -783,7 +834,7 @@ function selectProfile(name) {
   state.settingsDirtyBoxes = {};
   state.selectedProfile = name;
   state.selectedProfileObj = p || { name: name, model: "", cuda_devices: [], params: {}, dflash2: false, tasks: {} };
-  state.selectedTask = null;
+  state.selectedTask = (p && p.default_task) || null;
   state.gpuEdited = false;
   fillLaunchCard();
   renderProfileTable();
@@ -801,6 +852,7 @@ function selectProfile(name) {
 function updateCmdPreview() {
   var el = $("#cmd-preview");
   if (!el) return;
+  scheduleFit();
   var cfg = state.config || {};
   var p = state.selectedProfileObj;
   var modelEl = $("#launch-model");
@@ -843,6 +895,55 @@ function updateCmdPreview() {
 }
 
 // ── actions ──────────────────────────────────────────────────────────────────
+// Would the current choice fit in GPU memory right now? null when unknown.
+async function fetchFit() {
+  if (!state.selectedProfile || (needsTaskSelection(state.selectedProfileObj) && !state.selectedTask)) return null;
+  var query = new URLSearchParams({
+    profile: state.selectedProfile,
+    task: state.selectedTask || "",
+    slot: ($("#launch-slot") || {}).value || "main",
+    cuda_devices: (($("#launch-cuda") || {}).value || "").trim(),
+  });
+  return api("/api/fit?" + query).catch(function () { return null; });
+}
+
+function scheduleFit() {
+  clearTimeout(state.fitTimer);
+  state.fitTimer = setTimeout(async function () {
+    var turn = state.fitTurn = (state.fitTurn || 0) + 1;
+    var fit = await fetchFit();
+    var note = $("#fit-note");
+    if (!note || turn !== state.fitTurn) return;  // a newer choice is being checked
+    note.hidden = !(fit && fit.fits !== null);
+    if (note.hidden) return;
+    note.classList.toggle("bad", !fit.fits);
+    note.textContent = fit.fits
+      ? "Fits: needs about " + fit.need_gb + " GB (" + (fit.measured ? "measured last time" : "estimate") + "), " +
+        (fit.gpus.length ? "GPU " + fit.gpus.join(", ") + " has " : "") + fit.free_gb + " GB free."
+      : fit.message;
+  }, 250);
+}
+
+async function saveDefaults() {
+  var name = state.selectedProfile;
+  if (!name) return;
+  try {
+    var res = await apiPost("/api/profiles/" + encodeURIComponent(name) + "/defaults", {
+      task: state.selectedTask || "",
+      cuda_devices: (($("#launch-cuda") || {}).value || "").trim(),
+    });
+    state.profiles.concat(state.selectedProfileObj).forEach(function (p) {
+      if (p && p.name === name) { p.default_task = res.default_task; p.cuda_devices = res.cuda_devices; }
+    });
+    state.gpuEdited = false;
+    fillTaskDropdown();
+    renderProfileTable();
+    showToast("Saved as " + name + "'s default", "success");
+  } catch (e) {
+    showToast("Not saved: " + e.message, "error");
+  }
+}
+
 async function launch() {
   var modelEl = $("#launch-model");
   var model = (modelEl && modelEl.value) || "";
@@ -875,14 +976,18 @@ async function launch() {
     // freed) before launching this one — never two models on one slot.
     var current = slotStatus(body.slot);
     var running = current && current.running;
-    var path = "/api/launch";
-    if (running) {
-      var cur = current.profile || "the running model";
-      if (typeof window.confirm === "function" &&
-          !window.confirm("Stop " + cur + " and launch this profile instead?")) {
-        return;  // finally-block re-enables the button
-      }
-      path = "/api/switch";
+    var path = running ? "/api/switch" : "/api/launch";
+    var cur = (current && current.profile) || "the running model";
+    var fit = await fetchFit();
+    var ask = [];
+    // A blocked launch is refused by the server, with its reason; no need to ask first.
+    if (fit && fit.fits === false && !fit.blocked) {
+      ask.push(fit.message + " Part of it would run on the CPU and be slow, or it may not start.");
+    }
+    if (running) ask.push("Stop " + cur + " and launch this profile instead?");
+    else if (ask.length) ask.push("Launch anyway?");
+    if (ask.length && typeof window.confirm === "function" && !window.confirm(ask.join("\n\n"))) {
+      return;  // finally-block re-enables the button
     }
     var res = await apiPost(path, body);
     if (res.status === "already_running") {
@@ -979,6 +1084,12 @@ async function boot() {
   if (secondStop) secondStop.addEventListener("click", function () { stop("second"); });
   var search = $("#profile-search");
   if (search) search.addEventListener("input", renderProfileTable);
+  var failures = $("#failure-notes");
+  if (failures) failures.addEventListener("click", onFailureClick);
+  var save = $("#save-defaults");
+  if (save) save.addEventListener("click", saveDefaults);
+  var slotSel = $("#launch-slot");
+  if (slotSel) slotSel.addEventListener("change", scheduleFit);
   var gpuField = $("#launch-cuda");
   if (gpuField) gpuField.addEventListener("input", function () { state.gpuEdited = true; });
   var rows = $("#profile-rows");

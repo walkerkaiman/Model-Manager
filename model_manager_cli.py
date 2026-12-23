@@ -195,8 +195,8 @@ def serve(
         try:
             _p = mm.load_profile(profile)
             if _p.tasks:
-                task = sorted(_p.tasks)[0]
-                print(f"  No --task given; defaulting to '{task}' (first declared task).")
+                task = _p.default_task or sorted(_p.tasks)[0]
+                print(f"  No --task given; using '{task}'.")
         except Exception:
             pass
 
@@ -284,6 +284,9 @@ def status():
             print(f"  Log: {m.log_file}")
         else:
             print(f"{s['slot']}: not running")
+        if s["failure"]:
+            f = s["failure"]
+            print(f"  {f['profile']} {'crashed' if f['phase'] == 'running' else 'failed to load'}: {f['reason']}")
 
 
 @app.command()

@@ -456,3 +456,27 @@ def test_watch_load_on_fail_crash_does_not_break_outcome():
                             on_fail=boom)
     assert outcome == "timeout"
     assert notes
+
+
+def test_watch_load_reports_the_reason_and_the_model_brought_back():
+    """Model Manager restores the old model itself: don't call that "loaded", don't stop it."""
+    notes, stops = [], []
+    st = {"running": True, "healthy": True, "profile": "qwen35b", "pid": 2, "port": 8080,
+          "failure": {"profile": "glimmer-q8", "reason": "Unknown option --x", "recovered": "qwen35b"}}
+    outcome = mm_client.watch_load(_seq([(st, None)]), "glimmer", notes.append, interval=0, timeout=100,
+                                   sleep=lambda s: None, on_fail=lambda: stops.append(1))
+    assert outcome == "process_died" and not stops
+    assert "glimmer-q8" in notes[0] and "Unknown option --x" in notes[0] and "qwen35b" in notes[0]
+
+
+def test_launch_uses_the_saved_default_task():
+    sent = []
+
+    class Client:
+        def profiles(self): return [{"name": "q"}], None
+        def profile(self, n): return {"tasks": {"high": {}, "low": {}}, "default_task": "low"}, None
+        def status(self): return {"running": False}, None
+        def launch(self, p, task=None): sent.append((p, task)); return {"status": "launched", "pid": 1}, None
+
+    mm_client.execute_command(Client(), "launch", "q")
+    assert sent == [("q", "low")]

@@ -59,6 +59,8 @@
         </div>
         <div class="status-detail" id="status-detail">Not running</div>
 
+        <div id="failure-notes" aria-live="polite"></div>
+
         <div class="loaded-model" id="loaded-model" hidden>
           <span class="loaded-model-label">Loaded model</span>
           <span class="loaded-model-name" id="loaded-model-name"></span>
@@ -97,9 +99,11 @@
           </div>
           <div class="section-label" id="profile-summary" hidden></div>
           <pre class="cmd-preview" id="cmd-preview"></pre>
+          <p class="fit-note" id="fit-note" hidden></p>
           <div class="btn-row">
             <button class="btn btn-primary" id="launch-btn" type="button">Launch</button>
             <button class="btn btn-danger" id="stop-btn" type="button">Stop</button>
+            <button class="btn" id="save-defaults" type="button" hidden title="Launch this profile with this task and GPU from now on">Save task + GPU as default</button>
           </div>
         </div>
       </div>

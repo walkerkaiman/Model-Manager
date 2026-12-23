@@ -265,7 +265,7 @@ def execute_command(client: "MMClient", action: str, arg: Optional[str]) -> str:
     prof, _ = client.profile(target)
     task = None
     if prof and (prof.get("tasks") or {}):
-        task = sorted(prof["tasks"])[0]  # mirrors `mm serve` CLI defaulting
+        task = prof.get("default_task") or sorted(prof["tasks"])[0]  # as the CLI does
 
     if action == "launch":
         st, _ = client.status()
@@ -360,6 +360,12 @@ def watch_load(status_fn, profile, notify, *, interval=WATCH_INTERVAL_S,
                 return "api_unreachable"
             continue
         errors = 0
+        failure = payload.get("failure")  # a launch clears it, so this one is ours
+        if failure:
+            back = failure.get("recovered")
+            notify(f"❌ {failure.get('profile')} failed: {failure.get('reason')}"
+                   + (f"\nBrought back {back}." if back else ""))
+            return "process_died"
         if payload.get("running"):
             downs = 0
             if payload.get("healthy"):

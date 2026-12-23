@@ -29,6 +29,7 @@ def rig(tmp_path, monkeypatch):
     m.spawned = []
 
     class FakeProc:
+        wait = staticmethod(lambda timeout=None: None)
         pid = 4242
 
     def popen(cmd, env=None, **kw):

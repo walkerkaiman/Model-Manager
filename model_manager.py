@@ -48,6 +48,7 @@ except ImportError:
     hf_hub_download: Any = None  # type: ignore[assignment]
     tqdm_lib: Any = None  # type: ignore[assignment]
 
+import launch_failures
 import model_files
 from llama_params import param_registry
 
@@ -311,6 +312,13 @@ def _start_ticks(pid: int) -> Optional[int]:
     process for good; PIDs alone get reused."""
     stat = _proc_stat(pid)
     return int(stat[19]) if len(stat) > 19 else None
+
+
+def _boot_id() -> str:
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return ""
 
 
 def _in_tree(pid: int, root: int) -> bool:
@@ -810,6 +818,7 @@ def _slot_file(path: Path, slot: str) -> Path:
 # stop() saw a missing PID file, reported "nothing running", and the switch
 # launched a SECOND server onto the port the first one still held. stop() must
 # therefore actually reap the process and wait for the port to rebind cleanly.
+RECOVER_AGAIN_S = 600    # a model that dies this soon after being brought back stays down
 STOP_GRACE_S = 5.0       # SIGTERM window before escalating to SIGKILL
 STOP_KILL_WAIT_S = 10.0  # wait after SIGKILL (kernel teardown of a 20 GiB serve)
 STRAY_SWEEP_S = 10.0     # cap for killing surviving serve processes on the port
@@ -824,6 +833,14 @@ def _write_atomic(path: Path, text: str) -> None:
     tmp = Path(f"{path}.tmp{os.getpid()}-{threading.get_ident()}")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 class BusyError(RuntimeError):
@@ -883,6 +900,7 @@ DEFAULT_GLOBAL_CONFIG: dict[str, Any] = {
     "port": 8080,
     "second_port": 8090,  # where the second model answers (see SLOTS)
     "hf_cache_dir": str(Path.home() / ".cache" / "huggingface"),
+    "auto_recover": True,  # relaunch the last working model after a crash or failed switch
     "auto_download": True,  # pre-fetch uncached models on server startup
 }
 
@@ -1005,6 +1023,7 @@ class ModelProfile:
     # flags that merge on top of the base params at launch time. The profile
     # stays reasoning-agnostic — reasoning flags live only in task maps.
     tasks: dict[str, dict[str, Any]] = field(default_factory=dict)
+    default_task: Optional[str] = None  # used when a launch names no task
 
     @classmethod
     def from_dict(cls, name: str, data: dict) -> "ModelProfile":
@@ -1039,6 +1058,8 @@ class ModelProfile:
                     continue  # malformed task map — skip, base params govern
                 tasks[str(tname)] = {str(k): v for k, v in tparams.items() if v is not None}
 
+        default_task = raw.pop("default_task", None)
+
         # Remaining keys are llama serve parameters
         params: dict[str, Any] = {}
         for k, v in raw.items():
@@ -1059,6 +1080,7 @@ class ModelProfile:
             engine=engine,
             strata=strata_cfg,
             tasks=tasks,
+            default_task=str(default_task) if default_task else None,
         )
 
     def task_params(self, task: Optional[str]) -> dict[str, Any]:
@@ -1072,6 +1094,7 @@ class ModelProfile:
             if task:
                 raise ValueError(f"Profile '{self.name}' has no tasks — nothing to select from")
             return dict(self.params)
+        task = task or self.default_task
         if not task:
             raise ValueError(f"Profile '{self.name}' has tasks {sorted(self.tasks)} — one must be selected")
         if task not in self.tasks:
@@ -1104,6 +1127,8 @@ class ModelProfile:
             data["port"] = self.port
         if self.tasks:
             data["tasks"] = self.tasks
+        if self.default_task:
+            data["default_task"] = self.default_task
         # Merge params
         data.update(self.params)
         return data
@@ -1304,6 +1329,7 @@ class ModelManager:
     def __init__(self, config_dir: Optional[Path] = None, slot: str = "main"):
         self.slot = slot
         self._other: Optional["ModelManager"] = None  # the other slot, see in_slot()
+        self._proc: Any = None  # the model we started last, if this process did
         self.config_dir = config_dir or CONFIG_DIR
         self.profiles_dir = self.config_dir / "profiles"
         self.global_config_path = self.config_dir / "model_manager.yaml"
@@ -1351,33 +1377,73 @@ class ModelManager:
                 pass  # adopted or since deleted: measured memory has to do
         return sorted({*cards, *self.gpu_memory()})
 
-    def _check_room(self, profile: ModelProfile, reclaim: Optional[dict[str, float]] = None) -> None:
-        """Refuse a launch the other slot's model leaves no room for.
+    # -- Memory a profile needs --------------------------------------------------
 
-        llama.cpp would not fail: it would quietly run layers on the CPU.
-        *reclaim* is memory (by card) a switch frees before launching. With no
-        other model running nothing is checked.
+    @property
+    def _memory_file(self) -> Path:
+        return self.state_file.with_name(".llama-server-memory.json")
+
+    @staticmethod
+    def _memory_key(profile: ModelProfile) -> str:
+        """Everything that changes how much memory a launch takes; sampling doesn't."""
+        sampling = ("--temp", "--top-", "--min-p", "--presence-", "--repeat-", "--frequency-", "--reasoning")
+        params = {k: str(v) for k, v in profile.params.items() if not k.startswith(sampling)}
+        return json.dumps([profile.model, profile.dflash2, profile.bin_override, params], sort_keys=True)
+
+    def vram_needed(self, profile: ModelProfile) -> tuple[float, bool]:
+        """(GB, measured?): what this setup really took last time, else the estimate."""
+        used = _read_json(self._memory_file).get(self._memory_key(profile))
+        return (float(used), True) if used else (estimate_profile_vram(profile), False)
+
+    def _room(self, profile: ModelProfile, reclaim: Optional[dict[str, float]] = None) -> dict:
+        """Does *profile* fit on its cards right now?
+
+        *reclaim* is memory (by card) a switch frees before launching. `blocked`
+        means the other slot's model is in the way: that launch is refused,
+        because llama.cpp would not fail but quietly run layers on the CPU.
+        Too little room for any other reason is only worth a warning.
         """
         other = next(s for s in self.slots() if s is not self)
         taken = set(other.cards_in_use())
-        if not taken:
-            return
+        name = (other._read_state() or {}).get("profile") or "another model"
         strata = profile.engine == "strata"
         cards = self._strata_cards(profile) if strata else profile.cuda_devices
-        if cards and not taken & set(cards):
-            return
-        name = (other._read_state() or {}).get("profile") or "another model"
         where = f"GPU {', '.join(cards)}" if cards else "No GPU"
+        in_the_way = bool(taken and (not cards or taken & set(cards)))
+        result = {"need_gb": None, "measured": False, "gpus": cards or [], "free_gb": None,
+                  "fits": None, "blocked": False, "message": ""}
         if strata:
-            raise GpuBusyError(f"{where}: {name} is running there and Strata needs the whole card. Stop {name} first.")
-        need = estimate_profile_vram(profile)
+            if in_the_way:
+                result.update(fits=False, blocked=True, message=f"{where}: {name} is running there and Strata "
+                              f"needs the whole card. Stop {name} first.")
+            return result
+        need, measured = self.vram_needed(profile)
+        if need <= 0:
+            return result
         free = {str(i): gb + (reclaim or {}).get(str(i), 0.0) for i, gb in _query_gpu_vram()}
         # No card chosen yet: one card, or split over all of them.
         room = sum(free.get(c, 0.0) for c in cards) if cards else sum(free.values())
-        if need > room:
+        fits = need <= room
+        result.update(need_gb=round(need, 1), measured=measured, free_gb=round(room, 1), fits=fits,
+                      blocked=not fits and in_the_way)
+        if not fits:
             has = f"has {room:.1f} GB free" if cards else f"has room ({room:.1f} GB free in total)"
-            raise GpuBusyError(f"{where} {has} while {name} is running; {profile.name} needs about "
-                               f"{need:.1f} GB. Choose another GPU or stop {name} first.")
+            result["message"] = f"{where} {has}{f' while {name} is running' if in_the_way else ''}; " \
+                                f"{profile.name} needs about {need:.1f} GB."
+            if in_the_way:
+                result["message"] += f" Choose another GPU or stop {name} first."
+        return result
+
+    def _check_room(self, profile: ModelProfile, reclaim: Optional[dict[str, float]] = None) -> None:
+        if not any(s.is_running() for s in self.slots() if s is not self):
+            return
+        room = self._room(profile, reclaim)
+        if room["blocked"]:
+            raise GpuBusyError(room["message"])
+
+    def fit(self, profile_name: str, task: Optional[str] = None, cuda_devices=None) -> dict:
+        """What a launch into this slot would find, counting what it replaces as free."""
+        return self._room(self._resolve(profile_name, None, None, False, task, cuda_devices), self.gpu_memory())
 
     def _load_global_config(self) -> dict[str, Any]:
         """Load or create the global config file."""
@@ -1582,6 +1648,40 @@ class ModelManager:
         _write_atomic(path, text)
         return True, saved_profile
 
+    def save_defaults(self, name: str, task: Optional[str], cuda_devices) -> ModelProfile:
+        """Save the task and GPUs a launch uses when it names none. Blank = no default / auto.
+
+        Edits those two YAML keys in place; comments and everything else stay.
+        """
+        profile = self.load_profile(name)
+        task = task or None
+        if task and task not in profile.tasks:
+            raise ValueError(f"Unknown task '{task}' for profile '{name}' — available: {sorted(profile.tasks)}")
+        wanted = {"default_task": task}
+        if profile.engine != "strata":  # Strata's GPUs are in its own config
+            wanted["cuda_devices"] = parse_cuda_devices(cuda_devices)
+
+        path = self._profile_path(name)
+        text = path.read_text(encoding="utf-8")
+        for key, value in wanted.items():
+            line = f"{key}: {json.dumps(value)}\n" if value else ""
+            pair = next((p for p in yaml.compose(text).value if p[0].value == key), None)
+            if pair is None:
+                text = text + ("" if text.endswith("\n") else "\n") + line if line else text
+                continue
+            last = pair[1]
+            while isinstance(last, yaml.CollectionNode) and not last.flow_style and last.value:
+                last = last.value[-1]  # a block list's own end mark runs on into later comments
+            end = text.find("\n", last.end_mark.index)
+            text = text[:pair[0].start_mark.index] + line + (text[end + 1:] if end >= 0 else "")
+
+        saved = ModelProfile.from_dict(name, yaml.safe_load(text))
+        expected = {**vars(profile), **wanted}
+        if vars(saved) != expected:
+            raise ValueError(f"Could not save defaults in {path.name}: edit it by hand")
+        _write_atomic(path, text)
+        return saved
+
     def update_strata_config_params(self, name: str, updated: dict, removed=None) -> tuple[bool, dict]:
         """Apply flag deltas to the Strata engine config (strata-<model>.json) that the
         profile's run script passes as --config — the Strata counterpart of
@@ -1716,9 +1816,9 @@ class ModelManager:
             self.pid_file.unlink()
 
     # -- Launch state snapshot ------------------------------------------------
-    # Written once at launch with the effective launch configuration (the
-    # dashboard's source of truth for "what is running right now"). Never
-    # updated while the server runs; cleared on stop.
+    # Written at launch with the effective launch configuration (the dashboard's
+    # source of truth for "what is running right now"); cleared on stop. check()
+    # adds when it became healthy and the memory it took.
 
     def _read_state(self) -> Optional[dict]:
         """Read the launch snapshot, or None if absent/invalid."""
@@ -1743,6 +1843,101 @@ class ModelManager:
                 self.state_file.unlink()
             except IOError:
                 pass
+
+    # -- When a model dies ------------------------------------------------------
+
+    @property
+    def _failure_file(self) -> Path:
+        return self.state_file.with_name(self.state_file.name.replace("state", "failure"))
+
+    def failure(self) -> Optional[dict]:
+        """The last model that died on its own, until the next launch, stop or dismissal."""
+        f = _read_json(self._failure_file)
+        return {k: v for k, v in f.items() if k != "recover"} or None
+
+    def dismiss_failure(self) -> None:
+        with op_lock(self.pid_file.parent):
+            self._failure_file.unlink(missing_ok=True)
+
+    def _bury(self) -> None:
+        """Our model is gone and nobody stopped it: record why, and what to bring back."""
+        state = self._read_state() or {}
+        pid = self._read_pid()
+        self._clear_pid()
+        self._clear_state()
+        # Nothing to explain for a server we didn't start, or one a reboot ended.
+        if not state.get("request") or state.get("pid") != pid or state.get("boot_id") != _boot_id():
+            return
+        code = None
+        if self._proc is not None and self._proc.pid == pid:
+            # It counts as dead while its threads still let go of GPU memory; the
+            # exit code only exists after that.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                code = self._proc.wait(timeout=STOP_KILL_WAIT_S)
+        lines = self.tail_log(200)["lines"]
+        ran = state.get("healthy_at")
+        if launch_failures.was_asked_to_stop(lines, code, bool(ran)):
+            return
+        if not ran:
+            recover = state.get("fallback")
+        elif state.get("recovered") and time.time() - ran < RECOVER_AGAIN_S:
+            recover = None  # it was brought back moments ago and died again
+        else:
+            recover = state["request"]
+        _write_atomic(self._failure_file, json.dumps({
+            "profile": state.get("profile"),
+            "task": state.get("task"),
+            "phase": "running" if ran else "loading",
+            # Hours of chat log hold old, survived errors; the end is what killed it.
+            "reason": launch_failures.explain(lines[-40:] if ran else lines, code, state.get("engine_bin") or "",
+                                              state.get("cuda_devices")),
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "log": Path(self.log_file).resolve().name,
+            "recover": recover if self._config.get("auto_recover", True) else None,
+        }, indent=2))
+
+    def check(self) -> None:
+        """One look at this slot; the dashboard calls it every few seconds.
+
+        Notes when a model becomes healthy and what it uses, notices when it
+        dies, and brings the last working one back: once, never in a loop.
+        """
+        state = self._read_state()
+        pid = self._read_pid()
+        ready = bool(state and not state.get("healthy_at") and self.is_running() and self._check_port_responds())
+        with op_lock(self.pid_file.parent, blocking=False) as held:
+            if not held or self._read_pid() != pid:
+                return  # a launch or stop is under way
+            if pid is not None and not self.is_running():
+                self._bury()
+            elif ready:
+                self._write_state({**state, "healthy_at": time.time()})
+            elif state and state.get("healthy_at") and "vram_gb" not in state:
+                self._note_memory(state)
+            self._bring_back()
+
+    def _note_memory(self, state: dict) -> None:
+        used = sum(self.gpu_memory().values())
+        self._write_state({**state, "vram_gb": round(used, 2)})
+        # Less than weights + KV means layers were left in RAM: not what it needs.
+        if state.get("memory_key") and state.get("vram_floor_gb", 0) > 0 and used >= state["vram_floor_gb"]:
+            _write_atomic(self._memory_file, json.dumps(
+                {**_read_json(self._memory_file), state["memory_key"]: round(used, 2)}, indent=2))
+
+    def _bring_back(self) -> None:
+        failure = _read_json(self._failure_file)
+        request = failure.pop("recover", None)
+        if not request or self.is_running():
+            return
+        self._wait_port_free(PORT_FREE_WAIT_S)
+        try:
+            self.launch(**request)
+            # Only a restart after its own crash counts against the once-only rule.
+            self._write_state({**(self._read_state() or {}), "recovered": failure.get("phase") == "running"})
+            failure["recovered"] = request.get("profile_name") or request.get("model")
+        except Exception as e:  # noqa: BLE001 — shown to the user; must not be retried
+            failure["recover_error"] = str(e)
+        _write_atomic(self._failure_file, json.dumps(failure, indent=2))
 
     # -- External (out-of-band) llama-server adoption --------------------------
     # A server can serve our port without us launching it — e.g. a manual
@@ -1854,8 +2049,7 @@ class ModelManager:
         # Clear the stale trail of whatever we stopped tracking (dead PID left
         # behind by a launch that died, e.g. port already occupied).
         if self.pid_file.exists() and not self.is_running():
-            self._clear_pid()
-            self._clear_state()
+            self._bury()
 
         pid = self._find_external_llama_server()
         if pid is None:
@@ -2055,6 +2249,7 @@ class ModelManager:
             "engine": str(state["engine"]) if state else None,
             "params": (state or {}).get("params") or {},
             "kv": self.running_kv_allocation() if running else None,
+            "failure": self.failure(),
         }
 
     def gpu_memory(self) -> dict[str, float]:
@@ -2267,6 +2462,10 @@ class ModelManager:
             return None
 
         profile = self._resolve(profile_name, model, extra_params, dflash2, task, cuda_devices)
+        task = task or (profile.default_task if profile.tasks else None)
+        # Kept with the running model, so it can be brought back exactly like this.
+        request = {"profile_name": profile_name, "model": model, "extra_params": extra_params,
+                   "dflash2": dflash2, "task": task, "cuda_devices": cuda_devices}
 
         # --- Strata engine branch -------------------------------------------------
         # Everything below is llama.cpp launch strategy: VRAM estimation from HF GGUFs,
@@ -2279,12 +2478,12 @@ class ModelManager:
             if not background:
                 os.execvpe(cmd[0], cmd, env)
                 return None  # not reached
-            return self._spawn(profile, task, cmd, env)
+            return self._spawn(profile, task, cmd, env, request)
 
         # Auto GPU assignment based on model VRAM estimate.
         # If the profile explicitly sets cuda_devices, respect it — the user
         # knows which card(s) they want.  Only auto-assign when unset.
-        vram_gb = estimate_profile_vram(profile)
+        vram_gb, measured = self.vram_needed(profile)
 
         if profile.cuda_devices:
             cuda_list = profile.cuda_devices
@@ -2331,7 +2530,7 @@ class ModelManager:
             return None  # not reached
 
         # Background — spawn and write PID
-        return self._spawn(profile, task, cmd, env)
+        return self._spawn(profile, task, cmd, env, request, 0 if measured else vram_gb - GPU_OVERHEAD_GB)
 
     def _scope_prefix(self) -> list[str]:
         """Run the model in its own systemd scope instead of the dashboard's service.
@@ -2347,7 +2546,8 @@ class ModelManager:
         return ["systemd-run", "--user", "--scope", "--quiet", "--collect",
                 f"--unit=model-{self.slot}-{time.time_ns()}", "--"]
 
-    def _spawn(self, profile: "ModelProfile", task: Optional[str], cmd: list[str], env: dict[str, str]):
+    def _spawn(self, profile: "ModelProfile", task: Optional[str], cmd: list[str], env: dict[str, str],
+               request: Optional[dict] = None, vram_floor_gb: float = 0):
         """Spawn the launch command in its own session (killpg-safe stop) and record PID + state snapshot."""
         # Last gate before the port is touched: adoption already ran in
         # launch(), so a bound port here means the holder is invisible to us
@@ -2367,9 +2567,16 @@ class ModelManager:
                 start_new_session=True,  # detach from parent
             )
 
+        self._proc = proc  # for its exit code
+        self._failure_file.unlink(missing_ok=True)
         self._write_state({
             "pid": proc.pid,
             "start_ticks": _start_ticks(proc.pid),
+            "boot_id": _boot_id(),
+            "engine_bin": cmd[0],
+            "memory_key": self._memory_key(profile),
+            "vram_floor_gb": vram_floor_gb,  # weights + KV; 0 = memory use already known
+            "request": request,
             "profile": profile.name,
             "task": task,
             "model": profile.model,
@@ -2463,7 +2670,9 @@ class ModelManager:
             True if a process was stopped, False if nothing was running.
         """
         with op_lock(self.pid_file.parent):
-            return self._stop_locked(force)
+            stopped = self._stop_locked(force)
+            self._failure_file.unlink(missing_ok=True)  # also drops a pending bring-back
+            return stopped
 
     def _stop_locked(self, force: bool) -> bool:
         self._adopt_external_if_present()
@@ -2575,15 +2784,27 @@ class ModelManager:
             target = self._resolve(profile_name, model, extra_params, dflash2, task, cuda_devices)
             self._require_engine(target.to_command(self.llama_bin, self.host, self.port, self.dflash2_bin)[0])
             self._check_room(target, reclaim=self.gpu_memory())
+            # If the new model fails, go back to the last one that worked.
+            old = self._read_state() or {}
+            fallback = old.get("fallback")
+            if old.get("request") and (old.get("healthy_at") or (self.is_running() and self._check_port_responds())):
+                fallback = old["request"]
             stopped = self.stop()
-            proc = self.launch(
-                profile_name=profile_name,
-                model=model,
-                extra_params=extra_params,
-                dflash2=dflash2,
-                task=task,
-                cuda_devices=cuda_devices,
-            )
+            try:
+                proc = self.launch(
+                    profile_name=profile_name,
+                    model=model,
+                    extra_params=extra_params,
+                    dflash2=dflash2,
+                    task=task,
+                    cuda_devices=cuda_devices,
+                )
+            except Exception:
+                if fallback and self._config.get("auto_recover", True):
+                    self.launch(**fallback)
+                raise
+            if fallback and self._read_state():
+                self._write_state({**self._read_state(), "fallback": fallback})
             return stopped, proc
 
     def restart(

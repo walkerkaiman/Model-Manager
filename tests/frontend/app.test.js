@@ -110,6 +110,7 @@ afterEach(async () => {
   if (app) {
     try {
       window.clearInterval(app.getState().pollTimer);
+      window.clearTimeout(app.getState().fitTimer);
     } catch {}
   }
   document.body.innerHTML = "";
@@ -461,6 +462,100 @@ describe("second model", () => {
     document.querySelector("#second-stop").click();
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(String(post("/api/stop")[0])).toBe("/api/stop?slot=second");
+  });
+});
+
+// -- failures, fit check, saved defaults --------------------------------------
+
+describe("failures, fit and defaults", () => {
+  const TASKY = { ...FIXTURE_PROFILES.profiles[0], name: "tasky", tasks: { high: { "--temp": "1" }, low: { "--temp": "0.3" } },
+                  default_task: "low", cuda_devices: ["1"] };
+  const FAILURE = { profile: "glimmer-q8", phase: "loading", reason: "This engine doesn't know the option <b>--x</b>.",
+                    recovered: "tasky", log: "launch-1-glimmer-q8.log" };
+  const FIT = { fits: true, blocked: false, need_gb: 19.6, measured: true, gpus: ["1"], free_gb: 23.5, message: "" };
+  const boot = (over = {}, status = { running: false }) => bootWith({
+    "/api/config": FIXTURE_CONFIG,
+    "/api/status": status,
+    "/api/gpus": FIXTURE_GUSPS,
+    "/api/profiles": { profiles: [TASKY] },
+    "/api/profiles/tasky": TASKY,
+    "/api/categories": FIXTURE_CATEGORIES,
+    "/api/fit": FIT,
+    ...over,
+  });
+  const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
+  const posts = (path) => window.fetch.mock.calls.filter(([u, o]) => o && o.method === "POST" && String(u).startsWith(path));
+
+  it("says why a model died and what was brought back, with its log one click away", async () => {
+    await boot({ "/api/logs/history/launch-1-glimmer-q8.log": { lines: ["line one", "error: bad"] } },
+      { running: true, healthy: true, profile: "tasky", failure: FAILURE });
+    const note = document.querySelector("#failure-notes");
+    expect(note.textContent).toContain("glimmer-q8 failed to load");
+    expect(note.textContent).toContain("<b>--x</b>"); // shown as text, not markup
+    expect(note.querySelector("b")).toBeNull();
+    expect(note.textContent).toContain("tasky is running again");
+    note.querySelector("[data-failure-log]").click();
+    await tick();
+    expect(note.querySelector("pre").textContent).toContain("error: bad");
+  });
+
+  it("an open log survives a refresh; dismiss clears the message on the server", async () => {
+    const a = await boot({ "/api/logs/history/launch-1-glimmer-q8.log": { lines: ["error: bad"] },
+      "POST /api/failure/dismiss": () => ({ status: "dismissed" }) }, { running: false, failure: FAILURE });
+    const note = document.querySelector("#failure-notes");
+    note.querySelector("[data-failure-log]").click();
+    await tick();
+    await a.refreshAll();
+    expect(note.querySelector("pre").textContent).toContain("error: bad");
+    note.querySelector("[data-failure-dismiss]").click();
+    await tick();
+    expect(posts("/api/failure/dismiss?slot=main").length).toBe(1);
+  });
+
+  it("no failure, no box", async () => {
+    await boot();
+    expect(document.querySelector("#failure-notes").textContent).toBe("");
+  });
+
+  it("preselects the saved task and shows whether it fits", async () => {
+    const a = await boot();
+    a.selectProfile("tasky");
+    await tick(400);
+    expect(document.querySelector("#launch-task").value).toBe("low");
+    expect(document.querySelector("#launch-btn").disabled).toBe(false);
+    const note = document.querySelector("#fit-note").textContent;
+    expect(note).toContain("19.6 GB");
+    expect(note).toContain("23.5 GB free");
+  });
+
+  it("warns before a launch that doesn't fit, and Cancel sends nothing", async () => {
+    const a = await boot({ "/api/fit": { ...FIT, fits: false, message: "GPU 1 has 3.0 GB free; tasky needs about 19.6 GB." },
+      "POST /api/launch": () => ({ status: "launched", pid: 1 }) });
+    a.selectProfile("tasky");
+    await tick();
+    const asked = [];
+    window.confirm = (q) => { asked.push(q); return false; };
+    await a.launch();
+    expect(asked.length).toBe(1);
+    expect(asked[0]).toContain("GPU 1 has 3.0 GB free");
+    expect(posts("/api/launch").length).toBe(0);
+    window.confirm = () => true;
+    await a.launch();
+    expect(posts("/api/launch").length).toBe(1);
+  });
+
+  it("saves the chosen task and GPU as defaults", async () => {
+    const a = await boot({ "POST /api/profiles/tasky/defaults": () => ({ status: "saved", default_task: "high", cuda_devices: ["0"] }) });
+    a.selectProfile("tasky");
+    await tick();
+    const task = document.querySelector("#launch-task");
+    task.value = "high";
+    task.dispatchEvent(new Event("change", { bubbles: true }));
+    document.querySelector("#launch-cuda").value = "0";
+    document.querySelector("#save-defaults").click();
+    await tick();
+    expect(JSON.parse(posts("/api/profiles/tasky/defaults")[0][1].body)).toEqual({ task: "high", cuda_devices: "0" });
+    expect(a.getState().selectedProfileObj.default_task).toBe("high");
   });
 });
 

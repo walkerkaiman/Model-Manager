@@ -14,6 +14,7 @@ import ipaddress
 import os
 import re
 import socket
+import threading
 import time
 from typing import Any, Optional, Union
 from urllib.parse import urlsplit
@@ -76,6 +77,32 @@ async def _startup_prefetch() -> None:
     """Pre-download uncached profile models on server startup."""
     if mm.auto_download and not os.environ.get("MODEL_MANAGER_NO_PREFETCH"):
         await asyncio.to_thread(_prefetch_uncached_models)
+
+MONITOR_INTERVAL_S = 3.0
+_monitor_stop = threading.Event()
+
+
+def _monitor() -> None:
+    """Watch both models, whether or not a tab is open (see ModelManager.check)."""
+    while not _monitor_stop.wait(MONITOR_INTERVAL_S):
+        for m in mm.slots():
+            try:
+                m.check()
+            except Exception as e:  # noqa: BLE001 — one bad look must not end the watch
+                print(f"  warning: checking the {m.slot} model failed: {e}")
+
+
+@app.on_event("startup")
+async def _start_monitor() -> None:
+    if not os.environ.get("MODEL_MANAGER_NO_MONITOR"):
+        _monitor_stop.clear()
+        threading.Thread(target=_monitor, name="model-monitor", daemon=True).start()
+
+
+@app.on_event("shutdown")
+async def _stop_monitor() -> None:
+    _monitor_stop.set()
+
 
 # -- Static dashboard assets --------------------------------------------------
 
@@ -378,6 +405,7 @@ def get_profiles():
                 "dflash2": bool(p.dflash2),
                 "bin_override": getattr(p, "bin_override", None) or "",
                 "tasks": p.tasks,
+                "default_task": p.default_task,
                 "vram_est_gb_per_gpu": vram_estimate(p),
                 "kv_cache_gb": profile_kv_cache_gb(p),
                 **_cache_fields(p, dl_states),
@@ -418,6 +446,7 @@ def get_profile(name: str):
             "strata_script": (str(_resolve_strata_script(p.strata.get("dir") or strata_dir(), p.strata.get("script")) or "") if is_strata else ""),
             "dflash2": bool(p.dflash2),
             "tasks": p.tasks,
+            "default_task": p.default_task,
             "vram_est_gb_per_gpu": vram_estimate(p),
             "kv_cache_gb": profile_kv_cache_gb(p),
             **_cache_fields(p, dl_states),
@@ -532,6 +561,41 @@ def update_profile_params(name: str, req: UpdateProfileParamsRequest):
         "task": req.task,
         "params": dict(target),
     }
+
+
+class DefaultsRequest(BaseModel):
+    task: Optional[str] = None
+    cuda_devices: Optional[str] = None
+
+
+@app.post("/api/profiles/{name}/defaults")
+def save_defaults(name: str, req: DefaultsRequest):
+    """Save the task and GPUs this profile launches with when none are named."""
+    try:
+        p = mm.save_defaults(name, req.task, req.cuda_devices)
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"status": "saved", "default_task": p.default_task, "cuda_devices": p.cuda_devices}
+
+
+@app.get("/api/fit")
+def get_fit(profile: str, task: Optional[str] = None, slot: Optional[str] = None,
+            cuda_devices: Optional[str] = None):
+    """Would this launch fit in GPU memory right now?"""
+    try:
+        return _slot(slot).fit(profile, task or None, cuda_devices)
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/failure/dismiss")
+def dismiss_failure(slot: Optional[str] = None):
+    _slot(slot).dismiss_failure()
+    return {"status": "dismissed"}
 
 
 @app.get("/api/downloads")

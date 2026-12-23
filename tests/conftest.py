@@ -20,6 +20,7 @@ import pytest
 # kick it off — the suite hung on a live 18 GB pull the first time a shipped
 # profile wasn't in the local cache. Set before any test imports the server.
 os.environ.setdefault("MODEL_MANAGER_NO_PREFETCH", "1")
+os.environ.setdefault("MODEL_MANAGER_NO_MONITOR", "1")  # tests call check() themselves
 # TestClient sends "Host: testserver"; the server only answers to known names.
 os.environ.setdefault("MODEL_MANAGER_ALLOWED_HOSTS", "testserver")
 # Hosted Mesh Studio mounts at server import: keep its session store off the
