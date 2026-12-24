@@ -3,19 +3,10 @@
 -fa: 'on'
 -ctk: q8_0
 -ctv: q8_0
-# Engram: Qwen4's 20B n-gram lookup table (4-bit engram shard = 11.5 GB, the
-# per_layer_token_embd tensor) lives on CPU/RAM, mmap + lazy so it is paged from
-# SSD on demand instead of being read upfront. GPU holds only the ~16.0 GiB of
-# transformer weights (shard 1 of UD-IQ3_XXS).
 --load-mode: mmap
 --lazy-mode: 'on'
--ot: 'per_layer_token_embd=CPU'
-# Vision tower on CPU: frees ~0.9 GiB of VRAM for KV; images are rare on the
-# coding lane and mtmd CPU inference is fine.
+-ot: per_layer_token_embd=CPU
 --mmproj-device: none
-# MTP head is EMBEDDED in every unsloth UD quant (Q5_K here, ~0.6 GB when the
-# draft is active) — no separate draft file, no -md flag. Depth 2 is the tested
-# optimum (deeper was slower everywhere Unsloth measured).
 --spec-type: draft-mtp
 --spec-draft-n-max: '2'
 --reasoning: 'on'
@@ -26,40 +17,40 @@
 --min-p: '0.0'
 cuda_devices:
 - '0'
-description: "Qwen4-35B-A3B (QwenLM, llama.cpp #33626, qwen4exp arch) UD-IQ3_XXS by unsloth, SINGLE GPU (GPU0), engine b13000. Quant lowered from UD-IQ4_XS after 2026-12-04: the 19.1 GiB IQ4_XS shard loaded on 24 GB but thrashed (zero VRAM headroom, unresponsive under 90k-token agent prompts). IQ3_XXS = 16.0 GiB weights + the shared 11.5 GiB engram shard on CPU via -ot; measured 21.5 GiB of 24 GiB in use at 131k ctx with Q8 KV, i.e. ~3 GiB headroom. Verified on b13000: 5/5 clean short answers (118-143 tok/s, MTP acceptance 0.83), 39.6k-token needle retrieved verbatim at 2376 tok/s prefill. The day-0 b12973 build produced token soup at any n_ctx=131072 — always pin the newest prebuild for this arch. Native vision (mmproj-BF16 auto, CPU tower). Hybrid thinking: reasoning_effort xhigh/high/low/off honored by the GGUF template (bare 'medium' is rejected by the template with a 500). Family bench lineage (full model): 61.8 DeepSWE v1.1 / 21.2 Terminal-Bench 4.1."
+description: "Qwen4-35B-A3B (QwenLM, llama.cpp #33626, qwen4exp arch) UD-IQ3_XXS by\
+  \ unsloth, SINGLE GPU (GPU0), engine b13000. Quant lowered from UD-IQ4_XS after\
+  \ 2026-12-04: the 19.1 GiB IQ4_XS shard loaded on 24 GB but thrashed (zero VRAM\
+  \ headroom, unresponsive under 90k-token agent prompts). IQ3_XXS = 16.0 GiB weights\
+  \ + the shared 11.5 GiB engram shard on CPU via -ot; measured 21.5 GiB of 24 GiB\
+  \ in use at 131k ctx with Q8 KV, i.e. ~3 GiB headroom. Verified on b13000: 5/5 clean\
+  \ short answers (118-143 tok/s, MTP acceptance 0.83), 39.6k-token needle retrieved\
+  \ verbatim at 2376 tok/s prefill. The day-0 b12973 build produced token soup at\
+  \ any n_ctx=131072 \u2014 always pin the newest prebuild for this arch. Native vision\
+  \ (mmproj-BF16 auto, CPU tower). Hybrid thinking: reasoning_effort xhigh/high/low/off\
+  \ honored by the GGUF template (bare 'medium' is rejected by the template with a\
+  \ 500). Family bench lineage (full model): 61.8 DeepSWE v1.1 / 21.2 Terminal-Bench\
+  \ 4.1."
 kv_offload: true
-# b13000 (2026-12-04) supersedes the day-0 b12973 build: on b12973 any qwen4exp
-# context of 131072 produced token soup ("39117 × 23 = 3910…", punctuation
-# streams, mix of CJK/symbols) for even a 27-token prompt, and MTP draft
-# acceptance was pinned at 0.00; 32768 was clean, 65536 already degraded. Same
-# quant, same flags on b13000: 5/5 clean answers, 39.6k-token needle retrieved
-# verbatim, MTP acceptance 0.83. Flat llama-b<NNNN>/ dir, cudart libs alongside.
 bin: /home/kaiman/Documents/Llama.cpp-qwen4/llama-b13000/llama-server
-# Quant-tag ref resolves both UD-IQ3_XXS shards from the repo.
 model: unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_XXS
 tasks:
-  # Qwen4 is a hybrid thinker: thinking mode sampling is temp 1.0/top_p 0.95
-  # per the model card; effort lanes are honored by the Qwen4-35B-A3B.jinja template.
-  coding:
-    --reasoning-effort: 'low'
+  reasoning-low:
+    --reasoning-effort: low
     --temp: '1.0'
     --top-p: '0.95'
     --top-k: '20'
     --min-p: '0.0'
     --presence-penalty: '0.0'
     --repeat-penalty: '1.0'
-  philosophy:
-    --reasoning-effort: 'high'
+  reasoning-high:
+    --reasoning-effort: high
     --temp: '1.0'
     --top-p: '0.95'
     --top-k: '20'
     --min-p: '0.0'
     --presence-penalty: '0.0'
     --repeat-penalty: '1.0'
-  # Tool-call mode — JEV/System-One strategy (see skill jev-style-local-decisions):
-  # zero thinking, greedy deterministic emission. Non-thinking sampling per model
-  # card adds presence_penalty 1.5 (Qwen repetition control when thinking is off).
-  toolcall:
+  reasoning-off:
     -np: '8'
     --temp: '0'
     --top-p: '0.8'

@@ -1,47 +1,9 @@
-# Muse Glimmer 30B (Meta, Apache-2.0) — unsloth UD-Q4_K_XL + z-lab DFlash2
-# spec-decode draft. SINGLE card: GPU1. GPU0 stays on the Qwen4 :8080 provider
-# (this session's lifeline) — never touch it.
-#
-# Weights: 14.79 GiB base (Muse-Glimmer-30B-UD-Q4_K_XL.gguf, single file at
-# repo root → plain -hf repo:tag resolution) + 1.53 GiB draft (z-lab
-# Muse-Glimmer-30B-DFlash2-Q4_K_M.gguf) = 16.32 GiB.
-# KV math @ q8_0: only 13 of 52 layers are full attention (2 KV heads ×
-# 128 head_dim; the other 39 are sliding-window-2048 fixed rings) →
-# ~7.2 KiB/token → ~0.9 GiB at the native 131072 ctx. 16.3 + 0.95 + buffers
-# ≈ 19-20 of 24 GiB → fits one 3090; kv_offload GPU-first with RAM spill as
-# the safety valve.
-#
-# DFlash2: config/dflash2_addons.yaml matches "Muse-Glimmer-30B" → injects
-# --spec-type draft-dflash / --spec-draft-n-max 4 / -ngld 99 / --spec-draft-hf
-# z-lab/Muse-Glimmer-30B-DFlash2-GGUF:Q4_K_M + GGML_CUDA_ENABLE_FLASH_ATTENTION.
-# The registry's --spec-draft-device CUDA1 assumes a dual-card split; the
-# single-card pin (cuda_devices ['1'] → CUDA_VISIBLE_DEVICES=1 → the process
-# sees exactly one device, CUDA0) overrides it here — explicit params win
-# over registry defaults (model_manager.py to_command).
-#
-# Engine: dflash2_bin (~/Documents/Llama.cpp/llama-server, standalone — no
-# 'serve' arg). Its libllama carries llama_model_muse_glimmer + draft-dflash;
-# no bin: override needed.
-#
-# Reasoning: ATEM protocol — effort is a "Reasoning strength: X" system
-# directive (levels low/medium/high/xhigh, template default high; Meta card:
-# use high/xhigh for coding + agentic work). --reasoning on parses the
-# to=self reasoning channel into reasoning_content; no-preserve keeps it out
-# of replayed history.
-#
-# Vision: OFF (--no-mmproj). Lanes are text-only; the main build lacks
-# --mmproj-device and the tower would eat 1.3-3.6 GiB. To add images later,
-# drop --no-mmproj and pin mmproj-Muse-Glimmer-30B-Q8_0 (1.91 GiB).
-#
-# Sampling per the Meta model card: temp 1.0 / top_p 0.95 / top_k 64.
 -c: '131072'
 -ngl: auto
 -fa: 'on'
 -ctk: q8_0
 -ctv: q8_0
-# Registry default is CUDA1 (dual-card split); single-card pin sees one
-# device → CUDA0. Explicit param beats the injected registry default.
---spec-draft-device: 'CUDA0'
+--spec-draft-device: CUDA0
 --reasoning: 'on'
 --no-reasoning-preserve: true
 --no-mmproj: true
@@ -51,21 +13,26 @@
 --min-p: '0.0'
 cuda_devices:
 - '1'
-description: "Muse Glimmer 30B (Meta, unsloth UD-Q4_K_XL 14.8 GiB + z-lab DFlash2 Q4_K_M draft 1.5 GiB) SINGLE GPU (GPU1; GPU0 keeps the Qwen4 :8080 provider). 52-layer ATEM model: 13 full-attn layers (2 KV heads × 128) + 39 sliding-2048 → ~7.2 KiB/token KV at q8_0 ≈ 0.9 GiB at native 131k ctx. ~19-20 of 24 GiB — fits one 3090; kv_offload GPU-first with RAM spill. DFlash2 via the addon registry (CUDA1 draft-device default overridden to CUDA0 for the single-card pin). Text-only lane (--no-mmproj; add mmproj Q8_0 for vision). Effort lanes per the Meta card (high/xhigh for coding+agentic): coding=high, philosophy=xhigh, toolcall=low — Muse has no 'off' effort level, so toolcall keeps reasoning on (clean ATEM channel split) at low effort + low temp. Sampling per card: temp 1.0 / top_p 0.95 / top_k 64."
+description: "Muse Glimmer 30B (Meta, unsloth UD-Q4_K_XL 14.8 GiB + z-lab DFlash2\
+  \ Q4_K_M draft 1.5 GiB) SINGLE GPU (GPU1; GPU0 keeps the Qwen4 :8080 provider).\
+  \ 52-layer ATEM model: 13 full-attn layers (2 KV heads \xD7 128) + 39 sliding-2048\
+  \ \u2192 ~7.2 KiB/token KV at q8_0 \u2248 0.9 GiB at native 131k ctx. ~19-20 of\
+  \ 24 GiB \u2014 fits one 3090; kv_offload GPU-first with RAM spill. DFlash2 via\
+  \ the addon registry (CUDA1 draft-device default overridden to CUDA0 for the single-card\
+  \ pin). Text-only lane (--no-mmproj; add mmproj Q8_0 for vision). Effort lanes per\
+  \ the Meta card (high/xhigh for coding+agentic): coding=high, philosophy=xhigh,\
+  \ toolcall=low \u2014 Muse has no 'off' effort level, so toolcall keeps reasoning\
+  \ on (clean ATEM channel split) at low effort + low temp. Sampling per card: temp\
+  \ 1.0 / top_p 0.95 / top_k 64."
 dflash2: true
 kv_offload: true
 model: unsloth/Muse-Glimmer-30B-GGUF:UD-Q4_K_XL
 tasks:
-  # Effort lanes: Meta card says low/medium for direct responses, high/xhigh
-  # for complex problem-solving, coding and agentic tasks.
-  coding:
-    --reasoning-effort: 'high'
-  philosophy:
-    --reasoning-effort: 'xhigh'
-  # Tool-call lane — low effort + low temp for fast, well-formed ATEM calls.
-  # Reasoning stays ON (base) so the to=self channel is parsed separately
-  # from content; Muse has no 'off' effort level.
-  toolcall:
-    --reasoning-effort: 'low'
+  reasoning-high:
+    --reasoning-effort: high
+  reasoning-xhigh:
+    --reasoning-effort: xhigh
+  reasoning-low:
+    --reasoning-effort: low
     --temp: '0.3'
     --top-p: '0.8'

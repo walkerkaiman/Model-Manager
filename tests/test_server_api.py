@@ -189,16 +189,26 @@ def test_index_matches_static_file(client):
     """Served HTML is index.html with ?v=<mtime+size> tokens added to the asset
     tags — content identical otherwise, and the tokens must be present so a
     browser edit-then-reload always fetches fresh CSS/JS."""
-    from model_manager_server import STATIC_DIR, _asset_ver
+    from model_manager_server import STATIC_DIR, TOOLS, _asset_ver
     served = client.get("/").text
     on_disk = (STATIC_DIR / "index.html").read_text()
     for name in ("styles.css", "app.js"):
         assert f"/static/{name}?v={_asset_ver(name)}" in served
         assert f"/static/{name}?" not in on_disk  # disk file stays unversioned
-    # Strip the version tokens and it must equal the on-disk source byte-for-byte.
+    # Strip the version tokens and it must equal the on-disk source byte-for-byte,
+    # except that unavailable hosted-tool marker blocks are removed from the
+    # served page.
     import re as _re
     stripped = _re.sub(r"\?v=\d+", "", served)
-    assert stripped == on_disk
+    expected = on_disk
+    if not any(t["id"] == "sculpt" and t["available"] for t in TOOLS):
+        expected = _re.sub(
+            r"<!-- tool:sculpt -->.*?<!-- /tool:sculpt -->",
+            "",
+            expected,
+            flags=_re.S,
+        )
+    assert stripped == expected
 
 
 @pytest.mark.parametrize("path", ["app.js", "styles.css"])
