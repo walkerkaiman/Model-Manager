@@ -327,6 +327,7 @@ def test_retired_profiles_are_gone_from_disk():
     row), and inkling-2-mini + ornith-1.5-35b were retired 2026-12-04 (owner
     directive: inkling is a dead end; ornith's fast-lane role is qwen35b's).
     qwen3.8-27b-q4 was retired 2026-12-22 (owner directive: retire qwen 3.8 27b)
+    glimmer-q8 was retired 2026-12-23 (owner directive: retire q8 version of Muse Glimmer)
     — all with their weights deleted; none must resurface."""
     profile_dir = Path(__file__).resolve().parents[1] / "config" / "profiles"
     for name in ("qwen3.8-27b-dflash2", "qwen3.8-27b-turbo", "qwen3.8-27b-swift",
@@ -334,7 +335,8 @@ def test_retired_profiles_are_gone_from_disk():
                  "qwen3.8-flash-next", "qwen3.8-flash-next-q4kxl",
                  "qwen3.8-flash-next-strata-q4", "qwen3.8-flash-next-strata-q4kxl",
                  "qwen3.8-flash-next-strata",
-                 "inkling-2-mini-q4kxl", "ornith-1.5-35b-a3b"):
+                 "inkling-2-mini-q4kxl", "ornith-1.5-35b-a3b",
+                 "glimmer-q8"):
         assert not (profile_dir / f"{name}.yaml").exists(), \
             f"retired profile {name} exists on disk"
 
