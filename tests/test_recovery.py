@@ -222,6 +222,22 @@ def test_next_launch_or_dismiss_clears_the_message(rig):
         assert rig.status()["failure"] is None
 
 
+@pytest.mark.parametrize("end", [lambda m: m.stop(), lambda m: (_die(m, "good"), m.check())])
+def test_leftover_processes_are_gone_before_anything_else_starts(rig, monkeypatch, end):
+    """Strata's engine frees GPU memory after its front end is gone; the next model
+    measures free memory when it starts."""
+    order = []
+    monkeypatch.setattr(mm.ModelManager, "_scope_prefix", lambda self: ["--unit=model-x"])
+    monkeypatch.setattr(mm.subprocess, "run", lambda cmd, **kw: order.append(cmd))
+    popen = mm.subprocess.Popen
+    monkeypatch.setattr(mm.subprocess, "Popen", lambda cmd, **kw: (order.append("start"), popen(cmd, **kw))[1])
+    rig.launch(profile_name="good")
+    rig.check()
+    order.clear()
+    end(rig)
+    assert order[0] == ["systemctl", "--user", "stop", "model-x.scope"]
+
+
 # -- fit check uses what the model really used last time -----------------------
 
 def test_measured_memory_replaces_the_estimate(rig):

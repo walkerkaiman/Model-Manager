@@ -1874,6 +1874,7 @@ class ModelManager:
             # exit code only exists after that.
             with contextlib.suppress(subprocess.TimeoutExpired):
                 code = self._proc.wait(timeout=STOP_KILL_WAIT_S)
+        self._end_scope(state)
         lines = self.tail_log(200)["lines"]
         ran = state.get("healthy_at")
         if launch_failures.was_asked_to_stop(lines, code, bool(ran)):
@@ -2544,7 +2545,21 @@ class ModelManager:
         if not runtime or not (Path(runtime) / "bus").exists() or not shutil.which("systemd-run"):
             return []
         return ["systemd-run", "--user", "--scope", "--quiet", "--collect",
+                "--property=TimeoutStopSec=5",  # then SIGKILL; see _end_scope
                 f"--unit=model-{self.slot}-{time.time_ns()}", "--"]
+
+    @staticmethod
+    def _end_scope(state: dict) -> None:
+        """Wait until every process of a finished model is gone, helpers included.
+
+        They hold GPU memory for a moment longer, and the next model decides how
+        much to put on the GPU from what is free when it starts. Stopping the
+        scope ends stragglers and returns when it is empty; already gone is fine.
+        """
+        if state.get("unit"):
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                subprocess.run(["systemctl", "--user", "stop", state["unit"]], timeout=30,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def _spawn(self, profile: "ModelProfile", task: Optional[str], cmd: list[str], env: dict[str, str],
                request: Optional[dict] = None, vram_floor_gb: float = 0):
@@ -2557,9 +2572,10 @@ class ModelManager:
                 f"port {self.port} is still bound by a live process — "
                 "refusing to launch a second server onto it")
         self._require_engine(cmd)
+        scope = self._scope_prefix()
         with open_launch_log(self.log_file, self.log_dir, profile.name) as log_f:
             proc = subprocess.Popen(
-                self._scope_prefix() + cmd,
+                scope + cmd,
                 env=env,
                 stdout=log_f,
                 stderr=subprocess.STDOUT,
@@ -2573,6 +2589,7 @@ class ModelManager:
             "pid": proc.pid,
             "start_ticks": _start_ticks(proc.pid),
             "boot_id": _boot_id(),
+            "unit": next((a.split("=", 1)[1] + ".scope" for a in scope if a.startswith("--unit=")), None),
             "engine_bin": cmd[0],
             "memory_key": self._memory_key(profile),
             "vram_floor_gb": vram_floor_gb,  # weights + KV; 0 = memory use already known
@@ -2747,6 +2764,8 @@ class ModelManager:
                     pass
             if not self._wait_pid_gone(stray, 2.0) or time.monotonic() >= sweep_deadline:
                 break
+
+        self._end_scope(self._read_state() or {})
 
         # Quiescence contract: only call it stopped when the launch port is
         # actually free — a switch's next launch depends on this.
