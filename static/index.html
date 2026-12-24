@@ -11,6 +11,8 @@
 <div class="app" id="app-root">
   <main class="main">
 
+    <div class="spacewalk-banner" id="spacewalk-banner" hidden></div>
+
     <header class="topbar">
       <div>
         <h1>Model Manager</h1>
@@ -142,9 +144,23 @@
         </div>
       </section>
 
+      <!-- Row 4: renders -->
+      <section class="card render-section">
+        <div class="card-head">
+          <h2>Renders</h2>
+          <div class="card-head-actions">
+            <span class="status-badge stopped" id="render-badge">idle</span>
+            <span class="render-updated" id="render-updated"></span>
+          </div>
+        </div>
+        <div class="empty-note" id="renders-empty">Nothing Currently Rendering</div>
+        <div class="render-grid" id="render-grid"></div>
+      </section>
+
     </div>
   </main>
 </div>
+
 
 <div class="toast" id="status-toast" role="status" aria-live="polite" hidden></div>
 

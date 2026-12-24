@@ -17,6 +17,7 @@ var state = {
   selectedProfile: null,
   selectedProfileObj: null,
   selectedTask: null,
+  renderStatus: null,
   gpuEdited: false,  // the user typed in the GPU field; don't refill it
   pollTimer: null,
   pollIntervalMs: 5000,
@@ -24,6 +25,8 @@ var state = {
   toastTimer: null,
 };
 
+window.__state = state;
+window.__renderRenders = renderRenders;
 var $ = function (sel) { return document.querySelector(sel); };
 var $$ = function (sel) { return Array.from(document.querySelectorAll(sel)); };
 
@@ -302,6 +305,7 @@ async function loadInitial() {
     api("/api/categories").catch(function () { return { categories: [], total: 0 }; }),
     api("/api/downloads").catch(function () { return {}; }),
     api("/api/cpu").catch(function () { return null; }),
+    api("/api/render-status").catch(function () { return null; }),
   ]);
   state.config = res[0];
   state.status = res[1];
@@ -310,6 +314,7 @@ async function loadInitial() {
   state.profiles = ((res[3] && res[3].profiles) || []).filter(function (p) { return !p.error; });
   state.categories = (res[4] && res[4].categories) || [];
   state.downloads = res[5] || {};
+  state.renderStatus = res[7] || null;
   syncDownloadsToProfiles();
 }
 
@@ -320,15 +325,18 @@ async function refreshAll() {
       api("/api/status").catch(function () { return null; }),
       api("/api/downloads").catch(function () { return null; }),
       api("/api/cpu").catch(function () { return null; }),
+      api("/api/render-status").catch(function () { return null; }),
     ]);
     if (res[0]) state.gpus = res[0].gpus || [];
     if (res[3]) state.cpu = res[3];
     if (res[1]) state.status = res[1];
     if (res[2]) state.downloads = res[2] || {};
+    if (res[4]) state.renderStatus = res[4];
     syncDownloadsToProfiles();
     renderStatus();
     renderGpus();
     renderCpu();
+    renderRenders();
     renderProfileTable();
     renderSubtitle();
     scheduleFit();  // free memory moves
@@ -761,6 +769,112 @@ function renderCpu() {
 }
 
 
+function renderRenders() {
+  var doc = state.renderStatus || {};
+  var banner = $("#spacewalk-banner");
+  var badge = $("#render-badge");
+  var updated = $("#render-updated");
+  var empty = $("#renders-empty");
+  var grid = $("#render-grid");
+  if (!grid) return;
+
+  var sw = doc.spacewalk || {};
+  if (banner) {
+    banner.hidden = !sw.active;
+    if (sw.active) {
+      banner.innerHTML = "Spacewalk active: <code>" + esc(sw.payload || "GPU payload") + "</code> — log " +
+        "<code>" + esc(sw.log_path || "~/.local/state/gpu-spacewalk/latest.log") + "</code>";
+    }
+  }
+  if (updated) updated.textContent = doc.updated_at ? String(doc.updated_at).replace(/[T ].*/, "") ? timeShort(doc.updated_at) : "" : "";
+
+  var comfy = doc.comfy || {};
+  var krea2 = doc.krea2 || {};
+  var mesh = doc.mesh || {};
+  var clip = doc.clip || {};
+  var comfyActive = !!(comfy.server_up && (Number(comfy.queue_running || 0) > 0 || Number(comfy.queue_remaining || 0) > 0));
+  var krea2Active = !!(krea2.server_up && Number(krea2.queue_len || 0) > 0);
+  var meshActive = !!mesh.active_session_id || (!!mesh.stage && !/^(idle|done|complete|completed)$/i.test(String(mesh.stage)));
+  var clipActive = !!clip.active_request_id || /running|rendering|queued|pending|generating/i.test(String(clip.state || ""));
+  var anyActive = comfyActive || krea2Active || meshActive || clipActive;
+
+  if (badge) {
+    badge.className = "status-badge " + (anyActive ? "running" : "stopped");
+    badge.textContent = anyActive ? "rendering" : "idle";
+  }
+  if (empty) empty.hidden = anyActive;
+
+  var tiles = [
+    renderTile("ComfyUI", comfy, comfy.base_url || "http://127.0.0.1:8188",
+      comfy.server_up ? (comfyActive ? "rendering" : "idle") : "down",
+      comfy.last_artifact,
+      [
+        comfy.queue_running != null ? "run " + comfy.queue_running : "",
+        comfy.queue_remaining != null ? "queue " + comfy.queue_remaining : "",
+        comfy.gpu_mem_used_gb != null ? fmtGb(comfy.gpu_mem_used_gb) : "",
+        comfy.gpu_util_pct != null ? comfy.gpu_util_pct + "%" : "",
+      ],
+      comfy.events),
+    renderTile("Krea2 Studio", krea2, krea2.base_url || "http://127.0.0.1:8768",
+      krea2.server_up ? (krea2Active ? "rendering" : "idle") : "down",
+      krea2.last_artifact,
+      [
+        krea2.queue_len != null ? "queue " + krea2.queue_len : "",
+        krea2.free_gi != null ? "free " + krea2.free_gi + " Gi" : "",
+        krea2.registry_size != null ? "LoRAs " + krea2.registry_size : "",
+        krea2.vram_ok === false ? "VRAM gate closed" : "",
+      ],
+      krea2.events),
+    renderTile("Mesh Studio", mesh, mesh.base_url || "/sculpt/",
+      mesh.stage || (mesh.active_session_id ? "active" : "idle"),
+      mesh.last_artifact,
+      [
+        mesh.active_session_id ? "session " + mesh.active_session_id : "",
+        mesh.stage ? "stage " + mesh.stage : "",
+        mesh.free_gpu_gate != null ? "GPU gate " + mesh.free_gpu_gate : "",
+      ],
+      mesh.events),
+    renderTile("Clip Maker", clip, clip.base_url || "http://127.0.0.1:8193",
+      clip.state || (clip.active_request_id ? "active" : "idle"),
+      clip.last_artifact,
+      [
+        clip.active_request_id ? "request " + clip.active_request_id : "",
+        clip.video_progress_pct != null ? "video " + Math.round(Number(clip.video_progress_pct)) + "%" : "",
+      ],
+      clip.events),
+  ].filter(Boolean);
+
+  grid.innerHTML = tiles.join("");
+}
+
+function timeShort(iso) {
+  try {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  } catch (e) {
+    return "";
+  }
+}
+
+function renderTile(name, section, href, stateText, artifact, meta, events) {
+  if (!section || !Object.keys(section).length) return "";
+  var active = /rendering|active|queued|pending|generating|mesh|rigging|bake/i.test(String(stateText || ""));
+  var metas = (meta || []).filter(function (x) { return x !== null && x !== undefined && String(x).length; });
+  var evs = (events || []).slice(-3).map(function (ev) {
+    var msg = ev && ev.message ? ev.message : String(ev);
+    var at = ev && ev.at ? timeShort(ev.at) + " " : "";
+    return "<li>" + esc(at + msg) + "</li>";
+  }).join("");
+  return '<article class="render-tile' + (active ? " active" : "") + '">' +
+    '<div class="render-tile-head"><h3>' + esc(name) + '</h3>' +
+      '<a class="render-link" href="' + esc(href || "#") + '" target="_blank" rel="noopener noreferrer">open ↗</a></div>' +
+    '<div class="render-state">' + esc(stateText || "idle") + "</div>" +
+    (artifact ? '<div class="render-artifact">' + esc(artifact) + "</div>" : "") +
+    (metas.length ? '<div class="render-meta">' + metas.map(function (m) { return "<span>" + esc(m) + "</span>"; }).join("") + "</div>" : "") +
+    (evs ? '<ul class="render-events">' + evs + "</ul>" : "") +
+    "</article>";
+}
 
 // ── selection + launch card ──────────────────────────────────────────────────
 function fillTaskDropdown() {
@@ -1121,6 +1235,7 @@ async function boot() {
   renderStatus();
   renderGpus();
   renderCpu();
+  renderRenders();
   renderSubtitle();
   updateCmdPreview();
 

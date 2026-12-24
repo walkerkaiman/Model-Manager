@@ -41,6 +41,7 @@ from model_manager import (
     _resolve_strata_script,
     strata_dir,
 )
+from render_monitor import refresh_render_status
 from model_downloader import DownloadManager
 from llama_params import param_registry
 from tools_integration import mount_tools
@@ -742,6 +743,19 @@ def get_logs_history_tail(name: str, lines: int = 200):
 async def get_tools():
     """Tools hosted in this dashboard and whether each one mounted."""
     return TOOLS
+
+
+_render_lock = threading.Lock()
+
+
+@app.get("/api/render-status")
+async def get_render_status():
+    """Aggregated, read-only render-stack status."""
+    def _run() -> dict:
+        with _render_lock:
+            return refresh_render_status(mm)
+
+    return await asyncio.to_thread(_run)
 
 
 @app.get("/api/config")

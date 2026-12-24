@@ -694,7 +694,7 @@ describe("task modes", () => {
     const a = await boot({ "POST /api/launch": async () => ({ status: "launched", pid: 777 }) });
     a.selectProfile("qwen3.8-27b-swift");
     await settle();
-    const p = a.getState().selectedProfileObj;
+    const p = window.__state.selectedProfileObj;
     p.params = { "-c": "16384", "--temp": "1.0", "--reasoning": "on" };
     p.tasks.coding = { "--temp": "0", "--reasoning": "off" };
     pickTask("coding");
@@ -793,6 +793,66 @@ describe("loaded-model name when externally launched", () => {
     // full id stays in the hover title so nothing is lost
     expect(document.querySelector("#loaded-model").title).toContain(":Q8_0");
   });
+});
+
+// -- Render dashboard -------------------------------------------------------
+
+it("renders dashboard shows empty state when no job is active", () => {
+  document.body.innerHTML =
+    '<div class="spacewalk-banner" id="spacewalk-banner" hidden></div>' +
+    '<span id="render-badge"></span><div id="renders-empty">Nothing Currently Rendering</div><div id="render-grid"></div>';
+  window.__state.renderStatus = {
+    comfy: { server_up: true, queue_remaining: 0, queue_running: 0 },
+    krea2: { server_up: true, queue_len: 0 },
+  };
+  window.__renderRenders();
+  expect(document.getElementById("renders-empty").hidden).toBe(false);
+  expect(document.getElementById("render-badge").textContent).toBe("idle");
+});
+
+it("renders dashboard shows active ComfyUI queue and hides empty note", () => {
+  document.body.innerHTML =
+    '<div class="spacewalk-banner" id="spacewalk-banner" hidden></div>' +
+    '<span id="render-badge"></span><div id="renders-empty" hidden>Nothing Currently Rendering</div><div id="render-grid"></div>';
+  window.__state.renderStatus = {
+    comfy: { server_up: true, queue_remaining: 1, queue_running: 0, base_url: "http://127.0.0.1:8188" },
+  };
+  window.__renderRenders();
+  expect(document.getElementById("renders-empty").hidden).toBe(true);
+  expect(document.getElementById("render-badge").textContent).toBe("rendering");
+  expect(document.getElementById("render-grid").innerHTML).toContain("ComfyUI");
+});
+
+it("spacewalk banner becomes global and persistent while active", () => {
+  document.body.innerHTML =
+    '<div class="spacewalk-banner" id="spacewalk-banner" hidden></div>' +
+    '<span id="render-badge"></span><div id="renders-empty" hidden>Nothing Currently Rendering</div><div id="render-grid"></div>';
+  window.__state.renderStatus = {
+    spacewalk: { active: true, payload: "bash /tmp/render.sh", log_path: "/tmp/latest.log" },
+  };
+  window.__renderRenders();
+  const banner = document.getElementById("spacewalk-banner");
+  expect(banner.hidden).toBe(false);
+  expect(banner.textContent).toContain("bash /tmp/render.sh");
+});
+
+it("active Krea2, Mesh, and Clip jobs each render a linked tile and clear the empty note", () => {
+  document.body.innerHTML =
+    '<div class="spacewalk-banner" id="spacewalk-banner" hidden></div>' +
+    '<span id="render-badge"></span><div id="renders-empty" hidden>Nothing Currently Rendering</div><div id="render-grid"></div>';
+  window.__state.renderStatus = {
+    krea2: { server_up: true, queue_len: 1, active_job_id: "job1", last_artifact: "/renders/job1_0.png" },
+    mesh: { active_session_id: "session1", stage: "rigging", last_artifact: "/models/session1.glb" },
+    clip: { active_request_id: "request1", state: "video_running", video_progress_pct: 42 },
+  };
+  window.__renderRenders();
+  const grid = document.getElementById("render-grid").innerHTML;
+  expect(document.getElementById("renders-empty").hidden).toBe(true);
+  expect(grid).toContain("Krea2 Studio");
+  expect(grid).toContain("Mesh Studio");
+  expect(grid).toContain("Clip Maker");
+  expect(grid).toContain("/renders/job1_0.png");
+  expect(grid).toContain("video 42%");
 });
 
 // -- GPU cards: KV cache slice ----------------------------------------------

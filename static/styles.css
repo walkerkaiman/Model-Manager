@@ -578,6 +578,101 @@ tr.active .btn-mini { background: var(--accent-purple); border-color: var(--acce
 ::-webkit-scrollbar-thumb { background: var(--border-color); border-radius: 5px; border: 2px solid var(--bg-canvas); }
 ::-webkit-scrollbar-track { background: transparent; }
 
+/* Spacewalk banner (global, persistent while a GPU dive is active) */
+.spacewalk-banner {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-sm);
+  background: rgba(245, 158, 11, 0.08);
+  color: var(--warn);
+  font-size: 13px;
+}
+.spacewalk-banner code {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.main:has(.spacewalk-banner:not([hidden])) .server-card {
+  opacity: 0.65;
+}
+
+/* Render dashboard */
+.render-section { min-width: 0; }
+.render-updated {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.render-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+.render-tile {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  padding: 11px 12px;
+  min-width: 0;
+}
+.render-tile.active {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 15%, transparent);
+}
+.render-tile-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+.render-tile-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.render-link {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 11px;
+  text-decoration: none;
+  color: var(--accent);
+}
+.render-state {
+  color: var(--dim);
+  font-size: 11.5px;
+  margin-bottom: 5px;
+  overflow-wrap: anywhere;
+}
+.render-artifact {
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.render-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 7px;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.render-events {
+  margin: 7px 0 0;
+  padding-left: 16px;
+  color: var(--dim);
+  font-size: 11px;
+}
+.render-events li { margin: 2px 0; overflow-wrap: anywhere; }
+
 /* ═══════════════ Responsive ═══════════════ */
 
 /* mobile-first: everything stacks, sidebar becomes an overlay */
